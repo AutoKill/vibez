@@ -10,6 +10,7 @@ import (
 	"math/rand"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -1273,6 +1274,15 @@ func (p *Player) Seek(position time.Duration) error {
 		position = min(position, p.state.Track.Duration)
 	}
 	position = max(position, 0)
+	if streamURL == "" && !p.state.Loading && p.state.Track != nil && p.resumeTrackID == p.state.Track.ID {
+		p.resumePos = position
+		p.seekOffset = position
+		p.state.Position = position
+		s := p.state
+		p.mu.Unlock()
+		p.bcast.Send(s)
+		return nil
+	}
 	p.mu.Unlock()
 
 	if streamID == "" || streamURL == "" || streamer == nil {
@@ -1393,6 +1403,59 @@ func (p *Player) resolveTracksForIDs(ctx context.Context, ids []string) []provid
 		}
 	}
 	return tracks
+}
+
+// PlaybackSession snapshots the engine queue so duplicate tracks retain their exact index.
+func (p *Player) PlaybackSession() *config.PlaybackSession {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	if len(p.queue) == 0 || p.idx < 0 || p.idx >= len(p.queue) {
+		return nil
+	}
+	tracks := slices.Clone(p.queue)
+	var position time.Duration
+	if p.state.Track != nil && p.state.Track.ID == tracks[p.idx].ID {
+		tracks[p.idx] = *p.state.Track
+		position = p.state.Position
+	}
+	for i := range tracks {
+		tracks[i].LocalPath = ""
+		tracks[i].LocalFormat = ""
+	}
+	return &config.PlaybackSession{Tracks: tracks, Index: p.idx, Position: position}
+}
+
+// RestorePlaybackSession prepares a paused queue before any stream is opened.
+func (p *Player) RestorePlaybackSession(session *config.PlaybackSession) bool {
+	if session == nil || session.Index < 0 || session.Index >= len(session.Tracks) {
+		return false
+	}
+	for _, track := range session.Tracks {
+		if track.ID == "" {
+			return false
+		}
+	}
+	p.mu.Lock()
+	if p.closed || len(p.queue) != 0 || p.state.Track != nil {
+		p.mu.Unlock()
+		return false
+	}
+	p.queue = slices.Clone(session.Tracks)
+	p.idx = session.Index
+	track := p.queue[p.idx]
+	position := max(0, session.Position)
+	if track.Duration > 0 {
+		position = min(position, track.Duration)
+	}
+	p.state.Track = &track
+	p.state.Position = position
+	p.seekOffset = position
+	p.resumeTrackID = track.ID
+	p.resumePos = position
+	state := p.state
+	p.mu.Unlock()
+	p.bcast.Send(state)
+	return true
 }
 
 func (p *Player) SetQueue(ids []string) error {

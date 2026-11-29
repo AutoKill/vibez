@@ -367,6 +367,7 @@ Press `:` anywhere to open the command bar. Use `↑`/`↓` (`ctrl+p`/`ctrl+n`) 
 | `:discover <n>\|auto` | Queue *n* discovered songs once, or auto-discover continuously |
 | `:vol <0-100>` | Set playback volume (e.g. `:vol 80`) |
 | `:vol +n` / `:vol -n` | Adjust volume by ±*n*% (or `:vol` to display current level) |
+| `:restore-session` | Toggle saving the Apple Music queue, current track, and position on exit and reopening paused (off by default) |
 | `:mute` | Toggle mute and restore previous level |
 | `:seek <seconds>` | Seek to an absolute timestamp (or `:seek` to print current timestamp) |
 | `:quality <high\|standard\|256\|64>` | Switch Apple Music AAC bitrate (`256` or `64` kbps) |

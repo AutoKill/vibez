@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"image"
 	"math"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +12,8 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/simone-vibes/vibez/internal/config"
+	"github.com/simone-vibes/vibez/internal/lyrics"
 	"github.com/simone-vibes/vibez/internal/player"
 	"github.com/simone-vibes/vibez/internal/provider"
 	"github.com/simone-vibes/vibez/internal/tui/art"
@@ -678,5 +681,122 @@ func TestView_NoDuplicateHeaderFooterInfoAndSpacedPlaySymbol(t *testing.T) {
 		if gap := meta.ctrlY - meta.progY; gap < 2 {
 			t.Fatalf("artMode=%v: controls row (y=%d) is too close to progress bar (y=%d); want gap >= 2", artOn, meta.ctrlY, meta.progY)
 		}
+	}
+}
+
+func TestHomeLyricsToggle(t *testing.T) {
+	m := newModernTestModel(t, nil, 120, 36)
+	m.lyricsClient = nil
+	configPath := filepath.Join(t.TempDir(), "config.json")
+	cfg, err := config.Load(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.cfg = cfg
+	checkRestoredLayout := func(wantLyrics bool) {
+		t.Helper()
+		cfg, err := config.Load(configPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reopened := New(cfg, m.provider, nil, Options{})
+		if reopened.homeLyrics != wantLyrics {
+			t.Fatalf("reopened Home lyrics = %v, want %v", reopened.homeLyrics, wantLyrics)
+		}
+	}
+	checkLayout := func(wantTab, wantCard string) {
+		t.Helper()
+		bar, _ := m.buildTopBar(m.width)
+		if !strings.Contains(ansi.Strip(bar), wantTab) {
+			t.Fatalf("top bar missing %q: %s", wantTab, ansi.Strip(bar))
+		}
+		var cards strings.Builder
+		m.renderSplitCards(&cards, m.width, m.panelHeight())
+		if !strings.Contains(ansi.Strip(cards.String()), wantCard) {
+			t.Fatalf("Home cards missing %q: %s", wantCard, ansi.Strip(cards.String()))
+		}
+	}
+	checkLayout("y Lyrics", "Vibe")
+	checkRestoredLayout(false)
+
+	m.handleNormalKey(tea.KeyPressMsg{}, ":")
+	m.cmdBuf = "home-lyrics"
+	cmd := m.handleCommandKey("enter")
+	if cmd == nil {
+		t.Fatal("opening Home Lyrics should fetch lyrics for the current track")
+	}
+	checkLayout("v Vibe", "fetching lyrics…")
+	checkRestoredLayout(true)
+	_, _ = m.Update(lyricsResultMsg{
+		trackID: views.PlaybackID(*m.playerState.Track),
+		result:  &lyrics.Result{Lines: []lyrics.Line{{Text: "Test lyric line"}}},
+	})
+	checkLayout("v Vibe", "Test lyric line")
+
+	_, zones := m.buildTopBar(m.width)
+	for _, zone := range zones {
+		if zone.kind == topHitTab && zone.panelIdx >= 0 && m.panels[zone.panelIdx] == m.vibeP {
+			m.handleMouseClick(tea.Mouse{X: zone.x0})
+			break
+		}
+	}
+	if m.activePanel < 0 || m.panels[m.activePanel] != m.vibeP {
+		t.Fatal("clicking the Vibe tab should open Vibe")
+	}
+	_, title, _, _, _ := m.activeFullPanelSpec()
+	if title != "Vibe" {
+		t.Fatalf("active card = %q, want Vibe", title)
+	}
+	m.handleNormalKey(tea.KeyPressMsg{}, "esc")
+	m.handleNormalKey(tea.KeyPressMsg{}, "v")
+	if m.activePanel < 0 || m.panels[m.activePanel] != m.vibeP || !m.vibe.IsFocused() {
+		t.Fatal("v should open and focus the Vibe tab")
+	}
+
+	m.handleNormalKey(tea.KeyPressMsg{Code: tea.KeyEscape}, "esc")
+	m.handleNormalKey(tea.KeyPressMsg{}, ":")
+	m.cmdBuf = "home-lyrics"
+	m.handleCommandKey("enter")
+	checkLayout("y Lyrics", "Vibe")
+	checkRestoredLayout(false)
+	if m.activePanel != -1 {
+		t.Fatal("toggling off should return to Home")
+	}
+}
+
+func TestRestoreSessionTogglePersists(t *testing.T) {
+	m := newModernTestModel(t, nil, 120, 36)
+	m.onReauth = func() tea.Cmd { return nil }
+	path := filepath.Join(t.TempDir(), "config.json")
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.cfg = cfg
+	m.executeCommand("restore-session")
+	if !cfg.RestoreSessionEnabled() {
+		t.Fatal("session restore should be enabled")
+	}
+	cfg.SetPlaybackSession(&config.PlaybackSession{
+		Tracks:   []provider.Track{{ID: "track-1"}},
+		Position: 30 * time.Second,
+	})
+	if err := cfg.Save(""); err != nil {
+		t.Fatal(err)
+	}
+	m.cfg, err = config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if session := m.cfg.GetPlaybackSession(); session == nil || session.Position != 30*time.Second {
+		t.Fatalf("saved playback session = %+v", session)
+	}
+	m.executeCommand("restore-session")
+	reopened, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reopened.RestoreSessionEnabled() || reopened.PlaybackSession != nil {
+		t.Fatal("disabling restore should remove the saved playback session")
 	}
 }

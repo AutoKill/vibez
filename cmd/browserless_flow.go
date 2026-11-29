@@ -531,6 +531,10 @@ func runBrowserlessFlow(cfg *config.Config, opts tui.Options, onUserToken, onSto
 			}()
 		}
 
+		var restoredTracks []provider.Track
+		if session := cfg.GetPlaybackSession(); !authState.loggedOut.Load() && cfg.UserToken() != "" && blPlayer.RestorePlaybackSession(session) {
+			restoredTracks = session.Tracks
+		}
 		playerCh <- blPlayer
 
 		debugLog := func(msg string) { prog.Send(tui.DebugLogMsg(msg)) }
@@ -542,9 +546,10 @@ func runBrowserlessFlow(cfg *config.Config, opts tui.Options, onUserToken, onSto
 
 		backendLabel := browserlessBackendLabel(audioBitrateKbps)
 		prog.Send(tui.EngineReadyMsg{
-			Player:   blPlayer,
-			Provider: prov,
-			Backend:  backendLabel,
+			Player:         blPlayer,
+			Provider:       prov,
+			Backend:        backendLabel,
+			RestoredTracks: restoredTracks,
 		})
 	}()
 
@@ -557,6 +562,12 @@ func runBrowserlessFlow(cfg *config.Config, opts tui.Options, onUserToken, onSto
 
 	select {
 	case p := <-playerCh:
+		if cfg.RestoreSessionEnabled() && !authState.loggedOut.Load() && cfg.UserToken() != "" {
+			cfg.SetPlaybackSession(p.PlaybackSession())
+			if saveErr := cfg.Save(""); saveErr != nil {
+				err = errors.Join(err, fmt.Errorf("saving playback session: %w", saveErr))
+			}
+		}
 		_ = p.Close()
 	default:
 	}

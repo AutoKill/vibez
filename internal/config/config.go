@@ -13,9 +13,17 @@ import (
 	"time"
 
 	"github.com/simone-vibes/vibez/internal/audioquality"
+	"github.com/simone-vibes/vibez/internal/provider"
 )
 
 var saveMu sync.Mutex
+
+// PlaybackSession stores a queue, the current queue index, and its playback position.
+type PlaybackSession struct {
+	Tracks   []provider.Track `json:"tracks"`
+	Index    int              `json:"index"`
+	Position time.Duration    `json:"position_ns"`
+}
 
 type Config struct {
 	// path remembers where this config was loaded from. It is deliberately not
@@ -61,6 +69,10 @@ type Config struct {
 	// AlbumArt starts the now-playing panel in the album-art view (the :art
 	// command toggles it at runtime and persists the choice here).
 	AlbumArt bool `json:"album_art,omitempty"`
+	// HomeLyrics shows Lyrics in the Home card and Vibe in the top menu.
+	HomeLyrics      bool             `json:"home_lyrics,omitempty"`
+	RestoreSession  bool             `json:"restore_session,omitempty"`
+	PlaybackSession *PlaybackSession `json:"playback_session,omitempty"`
 	// ReducedMotion disables continuous 10 Hz glow animations during steady
 	// playback to reduce TUI wakeups and CPU usage on battery-powered devices.
 	ReducedMotion bool `json:"reduced_motion,omitempty"`
@@ -157,6 +169,58 @@ func (c *Config) SetAlbumArt(on bool) {
 	c.stateMu.Lock()
 	c.AlbumArt = on
 	c.stateMu.Unlock()
+}
+
+func (c *Config) GetHomeLyrics() bool {
+	if c == nil {
+		return false
+	}
+	c.stateMu.RLock()
+	defer c.stateMu.RUnlock()
+	return c.HomeLyrics
+}
+
+func (c *Config) SetHomeLyrics(on bool) {
+	if c == nil {
+		return
+	}
+	c.stateMu.Lock()
+	c.HomeLyrics = on
+	c.stateMu.Unlock()
+}
+
+func (c *Config) RestoreSessionEnabled() bool {
+	c.stateMu.RLock()
+	defer c.stateMu.RUnlock()
+	return c.RestoreSession
+}
+
+func (c *Config) SetRestoreSession(on bool) {
+	c.stateMu.Lock()
+	defer c.stateMu.Unlock()
+	c.RestoreSession = on
+	if !on {
+		c.PlaybackSession = nil
+	}
+}
+
+// GetPlaybackSession returns the saved session, which callers must treat as read-only.
+func (c *Config) GetPlaybackSession() *PlaybackSession {
+	c.stateMu.RLock()
+	defer c.stateMu.RUnlock()
+	if !c.RestoreSession {
+		return nil
+	}
+	return c.PlaybackSession
+}
+
+// SetPlaybackSession takes ownership of an immutable playback snapshot.
+func (c *Config) SetPlaybackSession(session *PlaybackSession) {
+	c.stateMu.Lock()
+	defer c.stateMu.Unlock()
+	if c.RestoreSession {
+		c.PlaybackSession = session
+	}
 }
 
 // GetReducedMotion returns whether reduced-motion mode is enabled safely.
@@ -406,6 +470,9 @@ func (c *Config) forPersistence() *Config {
 		EQBands:             slices.Clone(c.EQBands),
 		WSL:                 c.WSL,
 		AlbumArt:            c.AlbumArt,
+		HomeLyrics:          c.HomeLyrics,
+		RestoreSession:      c.RestoreSession,
+		PlaybackSession:     c.PlaybackSession,
 		MusicDir:            c.MusicDir,
 		HybridPlayback:      c.HybridPlayback,
 		DiscordRPC:          discordCopy,

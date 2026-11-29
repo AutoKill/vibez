@@ -233,6 +233,11 @@ func (l *LyricsModel) SetSize(w, h int) {
 	}
 	l.width = w
 	l.height = h
+	if l.follow {
+		l.centerOn(l.currentIdx)
+	} else {
+		l.ensureCursorVisible()
+	}
 	l.invalidateView()
 }
 

@@ -96,6 +96,20 @@ func (p *lyricsPanel) Update(msg tea.KeyPressMsg) tea.Cmd { return p.m.Update(ms
 func (p *lyricsPanel) View() string                       { return p.m.View() }
 func (p *lyricsPanel) Back() bool                         { return p.m.Back() }
 
+type vibePanel struct {
+	m                       *views.VibeModel
+	width, height, glowStep int
+}
+
+func (p *vibePanel) NavKey() string                     { return "v" }
+func (p *vibePanel) NavLabel() string                   { return "Vibe" }
+func (p *vibePanel) SetSize(w, h int)                   { p.width, p.height = w, h }
+func (p *vibePanel) Update(msg tea.KeyPressMsg) tea.Cmd { return p.m.Update(msg) }
+func (p *vibePanel) View() string {
+	return strings.Join(p.m.Lines(p.width, p.height, p.glowStep), "\n")
+}
+func (p *vibePanel) Back() bool { return false }
+
 // feedPanel wraps views.FeedModel to satisfy ContentView.
 type feedPanel struct{ m *views.FeedModel }
 
@@ -386,6 +400,8 @@ type Model struct {
 	library     *libraryPanel
 	queue       *queuePanel
 	lyricsP     *lyricsPanel
+	vibeP       *vibePanel
+	homeLyrics  bool
 	feedP       *feedPanel
 	eqP         *eqPanel
 	aboutP      *aboutPanel
@@ -394,7 +410,7 @@ type Model struct {
 	lyricsClient      *lyrics.Client
 	lastLyricsTrackID string // ID of the track for which lyrics were last fetched
 
-	// Vibe panel (always visible, right split)
+	// Vibe state shared by the Home card and the Vibe tab.
 	vibe *views.VibeModel
 
 	// Search popup (not a panel)
@@ -517,6 +533,7 @@ func New(cfg *config.Config, prov provider.Provider, plyr player.Player, opts Op
 		onRescan:       opts.OnRescan,
 		preMuteVol:     -1,
 		artMode:        cfg.GetAlbumArt(),
+		homeLyrics:     cfg.GetHomeLyrics(),
 		artwork:        artworkCache{rendered: map[art.Size][]string{}},
 		artworkLRU:     make(map[string]image.Image),
 		artHTTP:        art.NewSafeHTTPClient(5 * time.Second),
@@ -540,10 +557,11 @@ func New(cfg *config.Config, prov provider.Provider, plyr player.Player, opts Op
 	eqBands := configEQBandsToPlayer(cfg.GetEQBands())
 	m.eqP = &eqPanel{m: views.NewEqualizer(eqBands)}
 	m.vibe = views.NewVibe()
+	m.vibeP = &vibePanel{m: m.vibe}
 	m.search = views.NewSearch(prov)
 	m.ratings = make(map[string]provider.Rating)
 	m.aboutP = &aboutPanel{m: views.NewAbout()}
-	m.panels = []ContentView{m.library, m.queue, m.lyricsP, m.feedP, m.eqP, m.aboutP}
+	m.panels = []ContentView{m.library, m.queue, m.lyricsP, m.feedP, m.eqP, m.aboutP, m.vibeP}
 	for _, line := range opts.InitialLogs {
 		m.appendLog(line)
 	}
@@ -565,16 +583,20 @@ func New(cfg *config.Config, prov provider.Provider, plyr player.Player, opts Op
 			m.errExpiry = time.Now().Add(30 * time.Second)
 		}
 	}
-	if len(opts.InitialTracks) > 0 {
-		ids := make([]string, len(opts.InitialTracks))
-		for i, t := range opts.InitialTracks {
-			ids[i] = views.PlaybackID(t)
-		}
-		m.queueTracks = append([]provider.Track{}, opts.InitialTracks...)
-		m.queueIDs = ids
-		m.queue.SetTracks(m.queueTracks)
-	}
+	m.setInitialQueue(opts.InitialTracks)
 	return m
+}
+
+func (m *Model) setInitialQueue(tracks []provider.Track) {
+	if len(tracks) == 0 {
+		return
+	}
+	m.queueTracks = slices.Clone(tracks)
+	m.queueIDs = make([]string, len(tracks))
+	for i, track := range tracks {
+		m.queueIDs[i] = views.PlaybackID(track)
+	}
+	m.queue.SetTracks(m.queueTracks)
 }
 
 func (m *Model) Init() tea.Cmd {
@@ -923,18 +945,6 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if cmd := m.checkSongRatingCmd(s.Track); cmd != nil {
 				cmds = append(cmds, cmd)
 			}
-			// visible, otherwise mark stale so the fetch is deferred until
-			// the user opens the panel (lazy loading).
-			if id := views.PlaybackID(*s.Track); id != m.lastLyricsTrackID {
-				lyricsOpen := m.activePanel >= 0 && m.panels[m.activePanel] == m.lyricsP
-				if lyricsOpen {
-					m.lastLyricsTrackID = id
-					m.lyricsP.m.SetLoading()
-					cmds = append(cmds, m.fetchLyricsCmd(s.Track))
-				} else {
-					m.lastLyricsTrackID = "" // stale; will fetch on panel open
-				}
-			}
 			// Auto-scroll mini-queue to keep the current track visible.
 			for i, t := range m.queueTracks {
 				if t.Title == s.Track.Title {
@@ -946,8 +956,16 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 			}
 		}
-		// Always sync playback position so the current lyrics line stays highlighted.
-		if s.Track != nil {
+		switch {
+		case s.Track == nil && (m.lastLyricsTrackID != "" || m.playerState.Track != nil):
+			m.lastLyricsTrackID = ""
+			m.lyricsP.m.Reset()
+		case s.Track != nil:
+			if m.homeLyrics || (m.activePanel >= 0 && m.panels[m.activePanel] == m.lyricsP) {
+				cmds = append(cmds, m.loadLyrics(s.Track))
+			} else if m.lastLyricsTrackID != views.PlaybackID(*s.Track) {
+				m.lastLyricsTrackID = ""
+			}
 			m.lyricsP.m.SetPosition(s.Position)
 		}
 		// Discovery: in auto mode, fire as soon as the last track in the queue
@@ -1476,8 +1494,15 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			cmds = append(cmds, m.scheduleSearch(m.searchQuery))
 		}
 		m.appendLog("[engine] backend: " + msg.Backend)
+		firstState := waitForState(m.stateCh)
+		if len(msg.RestoredTracks) > 0 && !m.loggedOut {
+			m.setInitialQueue(msg.RestoredTracks)
+			if state, _ := msg.Player.GetState(); state != nil {
+				firstState = func() tea.Msg { return playerStateMsg(*state) }
+			}
+		}
 		var startup []tea.Cmd
-		startup = append(startup, waitForState(m.stateCh))
+		startup = append(startup, firstState)
 		if !m.loggedOut {
 			startup = append(startup, m.library.Init())
 		}
@@ -1904,6 +1929,8 @@ var allCommands = []cmdEntry{
 	{"vibe", "vibe [backend] [model]", "Select or inspect the Vibe AI backend (auto, ollama, lmstudio, llamacpp, omp, claude, gemini, codex, copilot, opencode, llm, keyword)"},
 	{"vol", "vol <0-100|+n|-n>", "Set, raise, or lower volume (e.g. vol 80, vol +10, vol -5)"},
 	{"quality", "quality <high|standard|256|64>", "Set Apple Music AAC bitrate"},
+	{"home-lyrics", "home-lyrics", "Swap the Home card and top tab between Lyrics and Vibe"},
+	{"restore-session", "restore-session", "Toggle reopening the Apple Music queue and position paused"},
 	{"art", "art", "Toggle album-art view (cover + track info instead of the bar)"},
 	{"mute", "mute", "Toggle mute"},
 	{"login", "login", "Connect or re-authenticate your Apple Music account"},
@@ -2022,6 +2049,43 @@ func (m *Model) executeCommand(cmd string) tea.Cmd {
 			_ = openurl.Open("https://ko-fi.com/pelpsi")
 			return nil
 		}
+	case cmd == "restore-session":
+		if m.onReauth == nil {
+			m.errMsg = "Session restore is available in Apple Music mode"
+		} else {
+			on := !m.cfg.RestoreSessionEnabled()
+			m.cfg.SetRestoreSession(on)
+			switch err := m.cfg.Save(""); {
+			case err != nil:
+				m.appendLog(fmt.Sprintf("[restore-session] config save error: %v", err))
+				m.errMsg = "Could not save the session restore setting"
+			case on:
+				m.errMsg = "Session restore on · Reopens paused"
+			default:
+				m.errMsg = "Session restore off"
+			}
+		}
+		m.errExpiry = time.Now().Add(4 * time.Second)
+		return nil
+	case cmd == "home-lyrics":
+		m.homeLyrics = !m.homeLyrics
+		m.cfg.SetHomeLyrics(m.homeLyrics)
+		if err := m.cfg.Save(""); err != nil {
+			m.appendLog(fmt.Sprintf("[home-lyrics] config save error: %v", err))
+			m.errMsg = "Could not save the Home layout"
+			m.errExpiry = time.Now().Add(4 * time.Second)
+		}
+		m.showHome()
+		m.layoutCache.topBarStr = ""
+		m.layoutCache.topBarStaticK.valid = false
+		for i := range m.layoutCache.navFull {
+			m.layoutCache.navFull[i][styles.NavTabLyricsIdx] = ""
+			m.layoutCache.navCompact[i][styles.NavTabLyricsIdx] = ""
+		}
+		if m.homeLyrics {
+			return m.loadLyrics(m.playerState.Track)
+		}
+		return nil
 	case cmd == "debug-logs":
 		m.debugView = !m.debugView
 		m.debugScroll = 0
@@ -2075,6 +2139,7 @@ func (m *Model) executeCommand(cmd string) tea.Cmd {
 	case cmd == "logout":
 		if m.cfg != nil {
 			m.cfg.SetUserToken("")
+			m.cfg.SetPlaybackSession(nil)
 			if err := m.cfg.Save(""); err != nil {
 				m.errMsg = fmt.Sprintf("logout save error: %v", err)
 				m.errExpiry = time.Now().Add(4 * time.Second)
@@ -2462,6 +2527,19 @@ func (m *Model) fetchArtworkCmd(url string, gen int) tea.Cmd {
 	}
 }
 
+func (m *Model) loadLyrics(track *provider.Track) tea.Cmd {
+	if track == nil {
+		return nil
+	}
+	id := views.PlaybackID(*track)
+	if id == m.lastLyricsTrackID {
+		return nil
+	}
+	m.lastLyricsTrackID = id
+	m.lyricsP.m.SetLoading()
+	return m.fetchLyricsCmd(track)
+}
+
 // fetchLyricsCmd fetches lyrics for t from LRCLIB asynchronously.
 func (m *Model) fetchLyricsCmd(t *provider.Track) tea.Cmd {
 	trackID := views.PlaybackID(*t)
@@ -2780,6 +2858,11 @@ func (m *Model) runRadioSearch() tea.Cmd {
 	}
 }
 
+func (m *Model) openVibeTab() {
+	m.debugView = false
+	m.activePanel = slices.Index(m.panels, ContentView(m.vibeP))
+}
+
 func (m *Model) forwardToActivePanel(msg tea.KeyPressMsg) tea.Cmd {
 	if m.activePanel < 0 {
 		return nil
@@ -2850,6 +2933,9 @@ func (m *Model) handleNormalKey(msg tea.KeyPressMsg, k string) tea.Cmd {
 
 	// Panel nav keys toggle their panel (always checked first).
 	for i, p := range m.panels {
+		if p == m.vibeP || (m.homeLyrics && p == m.lyricsP) {
+			continue
+		}
 		if k == p.NavKey() {
 			if m.activePanel == i {
 				m.activePanel = -1 // toggle off
@@ -3024,12 +3110,18 @@ func (m *Model) handleNormalKey(msg tea.KeyPressMsg, k string) tea.Cmd {
 			if sim == 0 {
 				sim = 0.7
 			}
+			if m.homeLyrics {
+				m.openVibeTab()
+			}
 			m.vibe.ShowPicker(sim)
 		}
 		return nil
 
 	case "v":
 		m.lastKey = ""
+		if m.homeLyrics {
+			m.openVibeTab()
+		}
 		m.vibe.Focus()
 		return nil
 

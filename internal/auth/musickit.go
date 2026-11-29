@@ -173,6 +173,7 @@ To get one:
 // Logout clears saved tokens from config.
 func Logout(cfg *config.Config) error {
 	cfg.SetUserToken("")
+	cfg.SetPlaybackSession(nil)
 	if err := cfg.Save(""); err != nil {
 		return fmt.Errorf("saving config: %w", err)
 	}

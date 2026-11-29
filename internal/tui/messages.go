@@ -44,9 +44,10 @@ type InitStatusMsg string
 
 // EngineReadyMsg is sent when the audio engine and provider are both ready.
 type EngineReadyMsg struct {
-	Player   player.Player
-	Provider provider.Provider
-	Backend  string // human-readable backend description, shown in the debug log
+	Player         player.Player
+	Provider       provider.Provider
+	Backend        string // human-readable backend description, shown in the debug log
+	RestoredTracks []provider.Track
 }
 
 // InitErrMsg is sent when initialization fails fatally.

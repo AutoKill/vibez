@@ -1696,3 +1696,55 @@ func TestHandleStreamFail_StagedPrefetchClearsNextURIAndPrevents10sSkip(t *testi
 		t.Fatal("timed out waiting for fresh PlayURI after failed staged STREAM_START")
 	}
 }
+
+func TestRestorePlaybackSessionReopensPaused(t *testing.T) {
+	srv := newRawMP3StreamTestServer(t, 1<<20)
+	cfg := &config.Config{AppleDeveloperToken: "dev", AppleUserToken: "user"}
+	lic := license.NewClientWithHTTP(cfg, &http.Client{
+		Transport: rewriteTransport{target: srv.URL, rt: srv.Client().Transport},
+		Timeout:   5 * time.Second,
+	})
+	streamer, err := NewStreamServer(nil, lic)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sink := newRecoverySpySink()
+	p := &Player{cfg: cfg, licClient: lic, streamer: streamer, sink: sink, doneCh: make(chan struct{})}
+	t.Cleanup(func() { _ = p.Close() })
+	session := &config.PlaybackSession{
+		Tracks: []provider.Track{
+			{ID: "i.up1", Title: "First copy"},
+			{ID: "i.up2", Title: "Next track"},
+			{ID: "i.up1", Title: "Second copy", Duration: 43 * time.Second},
+		},
+		Index:    2,
+		Position: 15 * time.Second,
+	}
+	if !p.RestorePlaybackSession(session) {
+		t.Fatal("session was not restored")
+	}
+	state, _ := p.GetState()
+	if state.Playing || state.Loading || state.Track.Title != "Second copy" || state.Position != session.Position {
+		t.Fatalf("restored state = %+v", state)
+	}
+	select {
+	case uri := <-sink.playCh:
+		t.Fatalf("restore started playback: %q", uri)
+	default:
+	}
+	saved := p.PlaybackSession()
+	if saved.Index != session.Index || len(saved.Tracks) != len(session.Tracks) || saved.Position != session.Position {
+		t.Fatalf("saved session = %+v", saved)
+	}
+	if err := p.Play(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case uri := <-sink.playCh:
+		if !strings.Contains(uri, "?start_seg=1") {
+			t.Fatalf("manual PlayURI = %q, want ?start_seg=1", uri)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("manual playback did not start")
+	}
+}

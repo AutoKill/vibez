@@ -456,6 +456,14 @@ func (m *Model) activeFullPanelSpec() (linesFn func(w, h int) []string, title, s
 		case m.lyricsP:
 			title = "Lyrics"
 			tabIdx = styles.NavTabLyricsIdx
+		case m.vibeP:
+			title = "Vibe"
+			suffix = m.vibe.BackendBadge()
+			if m.discovery.enabled {
+				suffix = "● discovery"
+			}
+			tabIdx = styles.NavTabLyricsIdx
+			m.vibeP.glowStep = m.glowStep
 		case m.feedP:
 			title = "Feed"
 			tabIdx = styles.NavTabFeedIdx
@@ -508,10 +516,12 @@ func (m *Model) renderSplitCards(sb *strings.Builder, totalW, panelH int) {
 	leftInnerW := max(0, leftW-4)
 	rightInnerW := max(0, rightW-4)
 
-	vibeActive := m.vibe.IsFocused() || m.vibe.PickerActive()
+	vibeActive := !m.homeLyrics && (m.vibe.IsFocused() || m.vibe.PickerActive())
 	_, _, _, _, leftTitleSt := styles.NavTabStyles(styles.NavTabQueueIdx)
 	rightTabIdx := styles.NavTabHomeIdx
-	if m.discovery.enabled {
+	if m.homeLyrics {
+		rightTabIdx = styles.NavTabLyricsIdx
+	} else if m.discovery.enabled {
 		rightTabIdx = styles.NavTabFeedIdx
 	}
 	_, _, _, rightActiveBorderSt, rightTitleSt := styles.NavTabStyles(rightTabIdx)
@@ -533,30 +543,41 @@ func (m *Model) renderSplitCards(sb *strings.Builder, totalW, panelH int) {
 	if n := len(m.queueTracks); n > 0 {
 		qSuffix = fmt.Sprintf("%d tracks", n)
 	}
-	vTitle := "Vibe"
-	vSuffix := ""
-	if m.discovery.enabled {
-		vTitle = "Discovery"
-		vSuffix = "● live"
-	} else if badge := m.vibe.BackendBadge(); badge != "" {
-		vSuffix = badge
+	rightTitle, rightSuffix := "Vibe", ""
+	switch {
+	case m.homeLyrics:
+		rightTitle = "Lyrics"
+	case m.discovery.enabled:
+		rightTitle, rightSuffix = "Discovery", "● live"
+	default:
+		rightSuffix = m.vibe.BackendBadge()
 	}
 
 	sb.WriteString(m.renderCardTopRule("Queue", qSuffix, leftW, leftBorderSt, leftTitleSt, styles.QueueItemMuted))
 	if gap > 0 {
 		writeSpaces(sb, gap)
 	}
-	sb.WriteString(m.renderCardTopRule(vTitle, vSuffix, rightW, rightBorderSt, rightTitleSt, styles.QueueItemMuted))
+	sb.WriteString(m.renderCardTopRule(rightTitle, rightSuffix, rightW, rightBorderSt, rightTitleSt, styles.QueueItemMuted))
 	sb.WriteByte('\n')
 
 	qLines := m.queuePanelLinesPadded(leftInnerW, panelH)
-	vLines := m.vibePanelLinesPadded(rightInnerW, panelH)
+	var rightLines []string
+	if m.homeLyrics {
+		m.lyricsP.SetSize(rightInnerW, panelH)
+		rightLines = toLines(m.lyricsP.View(), panelH)
+	} else {
+		rightLines = m.vibePanelLinesPadded(rightInnerW, panelH)
+	}
 	for i := range panelH {
 		writePrePaddedCardRow(sb, safeIdx(qLines, i), leftInnerW, leftEdgeL, leftEdgeR)
 		if gap > 0 {
 			writeSpaces(sb, gap)
 		}
-		writePrePaddedCardRow(sb, safeIdx(vLines, i), rightInnerW, rightEdgeL, rightEdgeR)
+		if m.homeLyrics {
+			writeStyledCardRow(sb, safeIdx(rightLines, i), rightInnerW, rightEdgeL, rightEdgeR)
+		} else {
+			writePrePaddedCardRow(sb, safeIdx(rightLines, i), rightInnerW, rightEdgeL, rightEdgeR)
+		}
 		sb.WriteByte('\n')
 	}
 
@@ -721,11 +742,15 @@ func (m *Model) navTabSpecs() [8]navTabDef {
 		}
 		return -1
 	}
+	lyricsOrVibe := navTabDef{key: "y", label: "Lyrics", shortLabel: "Lyr", panelIdx: panelIdxFor(m.lyricsP)}
+	if m.homeLyrics {
+		lyricsOrVibe = navTabDef{key: "v", label: "Vibe", shortLabel: "Vibe", panelIdx: panelIdxFor(m.vibeP)}
+	}
 	return [8]navTabDef{
 		{key: "", label: "Home", shortLabel: "Home", panelIdx: -1},
 		{key: "l", label: "Library", shortLabel: "Lib", panelIdx: panelIdxFor(m.library)},
 		{key: "q", label: "Queue", shortLabel: "Queue", panelIdx: panelIdxFor(m.queue)},
-		{key: "y", label: "Lyrics", shortLabel: "Lyr", panelIdx: panelIdxFor(m.lyricsP)},
+		lyricsOrVibe,
 		{key: "F", label: "Feed", shortLabel: "Feed", panelIdx: panelIdxFor(m.feedP)},
 		{key: "e", label: "EQ", shortLabel: "EQ", panelIdx: panelIdxFor(m.eqP)},
 		{key: "/", label: "Search", shortLabel: "Find", panelIdx: -2},
@@ -1899,12 +1924,18 @@ func (m *Model) activatePanel(idx int) tea.Cmd {
 		m.feedP.m.SetLoading()
 		return m.fetchFeedCmd()
 	}
-	if p == m.lyricsP && m.lastLyricsTrackID == "" && m.playerState.Track != nil {
-		m.lastLyricsTrackID = views.PlaybackID(*m.playerState.Track)
-		m.lyricsP.m.SetLoading()
-		return m.fetchLyricsCmd(m.playerState.Track)
+	if p == m.lyricsP {
+		return m.loadLyrics(m.playerState.Track)
 	}
 	return nil
+}
+
+func (m *Model) showHome() {
+	m.debugView = false
+	m.mode = modeNormal
+	m.vibe.Blur()
+	m.activePanel = -1
+	m.lastKey = ""
 }
 
 func (m *Model) openSearchMode() {
@@ -2090,11 +2121,7 @@ func (m *Model) handleMouseClick(ev tea.Mouse) tea.Cmd {
 					return nil
 				case topHitTab:
 					if z.panelIdx < 0 {
-						m.debugView = false
-						m.mode = modeNormal
-						m.vibe.Blur()
-						m.activePanel = -1
-						m.lastKey = ""
+						m.showHome()
 						return nil
 					}
 					return m.activatePanel(z.panelIdx)
@@ -2142,6 +2169,9 @@ func (m *Model) handleMouseClick(ev tea.Mouse) tea.Cmd {
 
 	// Full-width active panel clicks.
 	if m.activePanel >= 0 && m.activePanel < len(m.panels) && !m.debugView && m.mode == modeNormal {
+		if m.panels[m.activePanel] == m.vibeP && m.vibe.PickerActive() {
+			return m.vibe.SelectPickerAtRow(ev.Y - panelBodyY0)
+		}
 		if m.panels[m.activePanel] == m.eqP {
 			relX := ev.X - 2 // left card border + 1 space
 			m.eqP.m.SelectBandAtX(relX)
@@ -2156,7 +2186,7 @@ func (m *Model) handleMouseClick(ev tea.Mouse) tea.Cmd {
 			m.vibe.Blur()
 			return nil
 		}
-		if ev.X >= leftW+gap {
+		if !m.homeLyrics && ev.X >= leftW+gap {
 			if m.vibe.PickerActive() {
 				row := ev.Y - panelBodyY0
 				if cmd := m.vibe.SelectPickerAtRow(row); cmd != nil {
