@@ -110,10 +110,7 @@ func TestFrameFitsAllPanelsAndModes(t *testing.T) {
 		{"home", func(m *Model) { m.debugView = false; m.mode = modeNormal; m.activePanel = -1 }},
 		{"library", func(m *Model) { m.debugView = false; m.mode = modeNormal; m.activatePanel(0) }},
 		{"queue", func(m *Model) { m.debugView = false; m.mode = modeNormal; m.activatePanel(1) }},
-		{"lyrics", func(m *Model) { m.debugView = false; m.mode = modeNormal; m.activatePanel(2) }},
-		{"feed", func(m *Model) { m.debugView = false; m.mode = modeNormal; m.activatePanel(3) }},
-		{"eq", func(m *Model) { m.debugView = false; m.mode = modeNormal; m.activatePanel(4) }},
-		{"about", func(m *Model) { m.debugView = false; m.mode = modeNormal; m.activatePanel(5) }},
+		{"feed", func(m *Model) { m.debugView = false; m.mode = modeNormal; m.activatePanel(2) }},
 		{"search", func(m *Model) { m.debugView = false; m.openSearchMode() }},
 		{"command", func(m *Model) { m.debugView = false; m.mode = modeCommand }},
 		{"debug", func(m *Model) { m.mode = modeNormal; m.debugView = true }},
@@ -175,8 +172,8 @@ func TestMouse_TopBarTabsAndVolume(t *testing.T) {
 	if !hasSearch || !hasVol {
 		t.Fatalf("missing top bar hit zones: search=%v vol=%v", hasSearch, hasVol)
 	}
-	if len(tabZones) != 8 { // Brand logo + Home + Library, Queue, Lyrics, Feed, EQ, About
-		t.Fatalf("tab zone count = %d, want 8", len(tabZones))
+	if len(tabZones) != 5 { // Brand logo + Home + Library, Queue, Feed
+		t.Fatalf("tab zone count = %d, want 5", len(tabZones))
 	}
 
 	for _, z := range tabZones {
@@ -313,68 +310,21 @@ func TestMouse_SplitQueueClickPlayAndWheelScroll(t *testing.T) {
 	}
 }
 
-func TestMouse_VibeFocusAndPickerClick(t *testing.T) {
-	m := newModernTestModel(t, nil, 120, 30)
-	panelBodyY0 := 1 + (2 + m.nowPlayingHeight()) + 1
-	leftW, gap, rightW := m.splitCardWidths(m.width)
-	vibeX := leftW + gap + rightW/2
-
-	// Clicking the right card focuses Vibe input.
-	sendMouse(t, m, tea.MouseClickMsg{X: vibeX, Y: panelBodyY0 + 1, Button: tea.MouseLeft})
-	if !m.vibe.IsFocused() {
-		t.Fatal("clicking Vibe card did not focus Vibe input")
-	}
-
-	// Clicking row 2 while discovery picker is active selects option 0 and emits DiscoveryMetricSelectedMsg.
-	m.vibe.ShowPicker(0.5)
-	msg := sendMouse(t, m, tea.MouseClickMsg{X: vibeX, Y: panelBodyY0 + 2, Button: tea.MouseLeft})
-	if m.vibe.PickerActive() {
-		t.Fatal("clicking picker row did not close picker")
-	}
-	if _, ok := msg.(views.DiscoveryMetricSelectedMsg); !ok {
-		t.Fatalf("picker click msg = %T (%v), want views.DiscoveryMetricSelectedMsg", msg, msg)
-	}
-}
-
-func TestMouse_EQBandClickAndWheelGain(t *testing.T) {
-	mp := newMockPlayer()
-	m := newModernTestModel(t, mp, 120, 34)
-
-	// Open EQ panel (index 4).
-	m.activatePanel(4)
-	_ = m.View() // sync EQ inner size (`w - 4`) before click
-
-	panelBodyY0 := 1 + (2 + m.nowPlayingHeight()) + 1
-	colW := max(7, ((m.width-4)-2)/len(m.eqP.m.Bands()))
-	targetX := 2 + colW*2 + 1 // band index 2
-	sendMouse(t, m, tea.MouseClickMsg{X: targetX, Y: panelBodyY0 + 1, Button: tea.MouseLeft})
-	if got := m.eqP.m.Cursor(); got != 2 {
-		t.Fatalf("EQ cursor after click = %d, want 2", got)
-	}
-
-	beforeGain := m.eqP.m.Bands()[2].Gain
-	sendMouse(t, m, tea.MouseWheelMsg{X: targetX, Y: panelBodyY0 + 1, Button: tea.MouseWheelUp})
-	afterGain := m.eqP.m.Bands()[2].Gain
-	if afterGain <= beforeGain {
-		t.Fatalf("EQ band 2 gain after wheel up = %v, want > %v", afterGain, beforeGain)
-	}
-}
-
 func TestTopBar_NoHorizontalJitterAcrossAnimationVolumeAndActiveTab(t *testing.T) {
 	m := newModernTestModel(t, nil, 140, 36)
 	_, baseZones := m.buildTopBar(m.width)
-	if len(baseZones) < 10 {
+	if len(baseZones) != navTabCount+2 {
 		t.Fatalf("unexpected zone count %d", len(baseZones))
 	}
 
-	// Brand (0) + every nav tab (1..8) must never shift horizontally as bear
+	// Brand (0) + every nav tab must never shift horizontally as bear
 	// animation steps advance, playback toggles, volume/bitrate/mem change,
 	// or different tabs become active.
 	tabEnd := len(baseZones) - 1 // last zone is topHitVolume
 	for _, playing := range []bool{false, true} {
 		for _, vol := range []float64{0.05, 0.70, 1.00} {
 			for _, bitrate := range []int{256, 2304} {
-				for _, panel := range []int{-1, 0, 1, 2, 3, 4, 5} {
+				for _, panel := range []int{-1, 0, 1, 2} {
 					m.playerState.Playing = playing
 					m.playerState.Volume = vol
 					m.playerState.Bitrate = bitrate
@@ -513,7 +463,6 @@ func TestView_StrippedFrameNoHorizontalJitterAcrossGlowSteps(t *testing.T) {
 
 				// Lines 1..height-1 must remain byte-for-byte identical across ticks,
 				// except for:
-				// - the 5-cell Vibe bear eyes on the "press v to start" row
 				// - the 1-cell Braille spinner rune before " Loading" in loading mode
 				// Neither may shift any surrounding text horizontally.
 				for row := 1; row < len(lines); row++ {
@@ -522,15 +471,6 @@ func TestView_StrippedFrameNoHorizontalJitterAcrossGlowSteps(t *testing.T) {
 					}
 					if lines[row] == baseLines[row] {
 						continue
-					}
-					const vibeAnchor = "press v to start"
-					if curAnchor := strings.Index(lines[row], vibeAnchor); curAnchor >= 0 {
-						baseAnchor := strings.Index(baseLines[row], vibeAnchor)
-						if baseAnchor >= 0 &&
-							ansi.StringWidth(lines[row][:curAnchor]) == ansi.StringWidth(baseLines[row][:baseAnchor]) &&
-							lines[row][curAnchor:] == baseLines[row][baseAnchor:] {
-							continue
-						}
 					}
 					const loadAnchor = " Loading"
 					if mode.loading {
@@ -555,7 +495,6 @@ func TestView_NoDuplicateHeaderFooterInfoAndSpacedPlaySymbol(t *testing.T) {
 	m.playerState.Bitrate = 256
 	m.playerState.Playing = true
 	m.playerState.Track.AudioVariants = []string{"lossy-stereo", "lossless"}
-	m.vibe.SetBackend("gemini:flash")
 
 	stripped := ansi.Strip(m.View().Content)
 	lines := strings.Split(stripped, "\n")
@@ -585,14 +524,6 @@ func TestView_NoDuplicateHeaderFooterInfoAndSpacedPlaySymbol(t *testing.T) {
 		t.Fatalf("\"Now Playing\" count = %d, want 1 across frame:\n%s", count, stripped)
 	}
 
-	// 4. Vibe backend badge appears once in the split card header, not duplicated in body.
-	if count := strings.Count(stripped, "gemini:flash"); count != 1 {
-		t.Fatalf("\"gemini:flash\" count = %d, want 1:\n%s", count, stripped)
-	}
-	if strings.Contains(stripped, "Vibe [") {
-		t.Fatalf("unexpected duplicate Vibe inline badge in:\n%s", stripped)
-	}
-
 	// 5. Footer is one concise line on desktop widths, without legacy mode badges or top-bar tab copies.
 	status := m.statusLines(m.statusWidth())
 	if len(status) != 1 {
@@ -615,10 +546,7 @@ func TestView_NoDuplicateHeaderFooterInfoAndSpacedPlaySymbol(t *testing.T) {
 		panel any
 		title string
 	}{
-		{m.eqP, "Equalizer"},
-		{m.lyricsP, "Lyrics"},
 		{m.feedP, "Feed"},
-		{m.aboutP, "About"},
 		{m.library, "Library"},
 	}
 	for _, pc := range panelChecks {
@@ -684,83 +612,42 @@ func TestView_NoDuplicateHeaderFooterInfoAndSpacedPlaySymbol(t *testing.T) {
 	}
 }
 
-func TestHomeLyricsToggle(t *testing.T) {
+func TestHomeAlwaysShowsLyrics(t *testing.T) {
 	m := newModernTestModel(t, nil, 120, 36)
 	m.lyricsClient = nil
-	configPath := filepath.Join(t.TempDir(), "config.json")
-	cfg, err := config.Load(configPath)
-	if err != nil {
-		t.Fatal(err)
+	track := m.playerState.Track
+	_, _ = m.Update(playerStateMsg{Track: track, Playing: true})
+	if m.lastLyricsTrackID != views.PlaybackID(*track) {
+		t.Fatal("Home should fetch lyrics for the current track automatically")
 	}
-	m.cfg = cfg
-	checkRestoredLayout := func(wantLyrics bool) {
-		t.Helper()
-		cfg, err := config.Load(configPath)
-		if err != nil {
-			t.Fatal(err)
-		}
-		reopened := New(cfg, m.provider, nil, Options{})
-		if reopened.homeLyrics != wantLyrics {
-			t.Fatalf("reopened Home lyrics = %v, want %v", reopened.homeLyrics, wantLyrics)
-		}
-	}
-	checkLayout := func(wantTab, wantCard string) {
-		t.Helper()
-		bar, _ := m.buildTopBar(m.width)
-		if !strings.Contains(ansi.Strip(bar), wantTab) {
-			t.Fatalf("top bar missing %q: %s", wantTab, ansi.Strip(bar))
-		}
-		var cards strings.Builder
-		m.renderSplitCards(&cards, m.width, m.panelHeight())
-		if !strings.Contains(ansi.Strip(cards.String()), wantCard) {
-			t.Fatalf("Home cards missing %q: %s", wantCard, ansi.Strip(cards.String()))
-		}
-	}
-	checkLayout("y Lyrics", "Vibe")
-	checkRestoredLayout(false)
-
-	m.handleNormalKey(tea.KeyPressMsg{}, ":")
-	m.cmdBuf = "home-lyrics"
-	cmd := m.handleCommandKey("enter")
-	if cmd == nil {
-		t.Fatal("opening Home Lyrics should fetch lyrics for the current track")
-	}
-	checkLayout("v Vibe", "fetching lyrics…")
-	checkRestoredLayout(true)
 	_, _ = m.Update(lyricsResultMsg{
-		trackID: views.PlaybackID(*m.playerState.Track),
+		trackID: views.PlaybackID(*track),
 		result:  &lyrics.Result{Lines: []lyrics.Line{{Text: "Test lyric line"}}},
 	})
-	checkLayout("v Vibe", "Test lyric line")
-
-	_, zones := m.buildTopBar(m.width)
-	for _, zone := range zones {
-		if zone.kind == topHitTab && zone.panelIdx >= 0 && m.panels[zone.panelIdx] == m.vibeP {
-			m.handleMouseClick(tea.Mouse{X: zone.x0})
-			break
+	frame := ansi.Strip(m.View().Content)
+	for _, want := range []string{"Queue", "Lyrics", "Test lyric line"} {
+		if !strings.Contains(frame, want) {
+			t.Fatalf("Home is missing %q", want)
 		}
 	}
-	if m.activePanel < 0 || m.panels[m.activePanel] != m.vibeP {
-		t.Fatal("clicking the Vibe tab should open Vibe")
+	for _, tab := range m.navTabSpecs() {
+		switch tab.label {
+		case "Home", "Library", "Queue", "Feed", "Search":
+		default:
+			t.Errorf("unexpected navigation tab %q", tab.label)
+		}
 	}
-	_, title, _, _, _ := m.activeFullPanelSpec()
-	if title != "Vibe" {
-		t.Fatalf("active card = %q, want Vibe", title)
+	for _, command := range m.commandSuggestions() {
+		switch command.trigger {
+		case "vibe", "home-lyrics", "about":
+			t.Errorf("removed command %q appears in the palette", command.trigger)
+		}
 	}
-	m.handleNormalKey(tea.KeyPressMsg{}, "esc")
-	m.handleNormalKey(tea.KeyPressMsg{}, "v")
-	if m.activePanel < 0 || m.panels[m.activePanel] != m.vibeP || !m.vibe.IsFocused() {
-		t.Fatal("v should open and focus the Vibe tab")
-	}
-
-	m.handleNormalKey(tea.KeyPressMsg{Code: tea.KeyEscape}, "esc")
-	m.handleNormalKey(tea.KeyPressMsg{}, ":")
-	m.cmdBuf = "home-lyrics"
-	m.handleCommandKey("enter")
-	checkLayout("y Lyrics", "Vibe")
-	checkRestoredLayout(false)
-	if m.activePanel != -1 {
-		t.Fatal("toggling off should return to Home")
+	for _, key := range []rune{'v', 'y', 'e', '?'} {
+		m.handleNormalKey(tea.KeyPressMsg{Code: key}, string(key))
+		if m.activePanel != -1 || m.mode != modeNormal {
+			t.Fatalf("removed shortcut %q changed the Home view", key)
+		}
 	}
 }
 
@@ -798,5 +685,33 @@ func TestRestoreSessionTogglePersists(t *testing.T) {
 	}
 	if reopened.RestoreSessionEnabled() || reopened.PlaybackSession != nil {
 		t.Fatal("disabling restore should remove the saved playback session")
+	}
+}
+
+func TestMouse_SplitLyricsWheelScroll(t *testing.T) {
+	mp := newMockPlayer()
+	m := newModernTestModel(t, mp, 120, 30)
+	lines := make([]lyrics.Line, 60)
+	for i := range lines {
+		lines[i] = lyrics.Line{Text: fmt.Sprintf("lyric %02d", i)}
+	}
+	m.lyricsP.SetLyrics(&lyrics.Result{Lines: lines}, nil)
+	_ = m.View()
+
+	panelBodyY0 := 1 + (2 + m.nowPlayingHeight()) + 1
+	leftW, gap, _ := m.splitCardWidths(m.width)
+	lyricsX := leftW + gap + 5
+
+	sendMouse(t, m, tea.MouseWheelMsg{X: lyricsX, Y: panelBodyY0 + 1, Button: tea.MouseWheelDown})
+	sendMouse(t, m, tea.MouseWheelMsg{X: lyricsX, Y: panelBodyY0 + 1, Button: tea.MouseWheelDown})
+	if got := m.lyricsP.View(); !strings.HasPrefix(ansi.Strip(got), "lyric 02") {
+		t.Fatalf("expected lyrics scrolled to line 2, got:\n%s", ansi.Strip(got))
+	}
+	if m.queueMiniOffset != 0 {
+		t.Fatalf("lyrics wheel must not scroll queue, offset = %d", m.queueMiniOffset)
+	}
+	sendMouse(t, m, tea.MouseWheelMsg{X: lyricsX, Y: panelBodyY0 + 1, Button: tea.MouseWheelUp})
+	if got := m.lyricsP.View(); !strings.HasPrefix(ansi.Strip(got), "lyric 01") {
+		t.Fatalf("expected lyrics scrolled to line 1, got:\n%s", ansi.Strip(got))
 	}
 }

@@ -58,6 +58,10 @@ type trackStream struct {
 	seg0Mu   sync.Mutex
 	seg0AAC  []byte
 	released bool
+
+	// segCache holds decrypted segments past segment 0 so seeks restart
+	// from memory instead of the CDN; see segcache.go.
+	segCache segmentCache
 }
 
 const (
@@ -94,7 +98,6 @@ type StreamServer struct {
 	authToken  string
 
 	rawSegPool     sync.Pool // *bytes.Buffer
-	aacBufPool     sync.Pool // *[]byte
 	cdmScratchPool sync.Pool // *cdmBatchScratch
 
 	mu            sync.RWMutex
@@ -561,6 +564,7 @@ func (s *StreamServer) releaseStreams(evicted []evictedStream) {
 			ev.stream.released = true
 			ev.stream.seg0AAC = nil
 			ev.stream.seg0Mu.Unlock()
+			ev.stream.segCache.release()
 		}
 		if ev.sessionID != "" && s.cdmEngine != nil {
 			_ = s.cdmEngine.CloseSession(ev.sessionID)
@@ -734,9 +738,11 @@ func (s *StreamServer) handleStream(w http.ResponseWriter, r *http.Request) {
 
 	// Support start_seg parameter for instant seeking
 	startSeg := 0
+	var skip time.Duration
 	if qSeg := r.URL.Query().Get("start_seg"); qSeg != "" {
 		if val, err := strconv.Atoi(qSeg); err == nil && val >= 0 && val < len(st.segments) {
 			startSeg = val
+			skip = parseSkip(r.URL.Query().Get("skip_ms"), st.segments[val].duration)
 		}
 	} else if qTime := r.URL.Query().Get("t"); qTime != "" {
 		if sec, err := strconv.ParseFloat(qTime, 64); err == nil && !math.IsNaN(sec) && !math.IsInf(sec, 0) && sec > 0 {
@@ -796,45 +802,11 @@ func (s *StreamServer) handleStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	type segResult struct {
-		aacData   []byte
-		pooledAAC *[]byte
-		stage     string
-		err       error
-	}
-
-	lookCtx, cancelLook := context.WithCancel(ctx)
-	var lookWg sync.WaitGroup
-	var nextCh <-chan segResult
-	defer func() {
-		cancelLook()
-		lookWg.Wait()
-		if nextCh != nil {
-			select {
-			case r := <-nextCh:
-				s.putAACBuf(r.pooledAAC)
-			default:
-			}
-		}
-	}()
-
-	fetchSeg := func(fetchCtx context.Context, idx int) segResult {
+	fetchSeg := func(fetchCtx context.Context, idx int) ([]byte, string, error) {
 		if idx == 0 {
-			data, stage, err := s.getOrFetchSegment0(fetchCtx, client, st)
-			return segResult{aacData: data, stage: stage, err: err}
+			return s.getOrFetchSegment0(fetchCtx, client, st)
 		}
-		if st.raw {
-			data, stage, err := s.fetchAndDecryptSegmentInto(fetchCtx, client, st, st.segments[idx], nil)
-			return segResult{aacData: data, stage: stage, err: err}
-		}
-		bufPtr := s.getAACBuf()
-		data, stage, err := s.fetchAndDecryptSegmentInto(fetchCtx, client, st, st.segments[idx], (*bufPtr)[:0])
-		if err != nil {
-			s.putAACBuf(bufPtr)
-			return segResult{stage: stage, err: err}
-		}
-		*bufPtr = data
-		return segResult{aacData: data, pooledAAC: bufPtr, stage: stage}
+		return s.cachedSegment(fetchCtx, st, idx)
 	}
 
 	for i := startSeg; i < len(st.segments); i++ {
@@ -844,37 +816,29 @@ func (s *StreamServer) handleStream(w http.ResponseWriter, r *http.Request) {
 		default:
 		}
 
-		var res segResult
-		if nextCh != nil {
-			res = <-nextCh
-			nextCh = nil
-		} else {
-			res = fetchSeg(ctx, i)
-		}
-		if res.err != nil {
-			s.putAACBuf(res.pooledAAC)
+		data, stage, err := fetchSeg(ctx, i)
+		if err != nil {
 			if ctx.Err() != nil {
 				return
 			}
-			fail(i, res.stage, res.err)
+			fail(i, stage, err)
 			return
 		}
 
-		if i+1 < len(st.segments) && !st.raw {
-			nextIdx := i + 1
-			ch := make(chan segResult, 1)
-			lookWg.Go(func() {
-				ch <- fetchSeg(lookCtx, nextIdx)
-			})
-			nextCh = ch
+		if i == startSeg {
+			data = trimSegmentStart(st, i, data, skip)
+		}
+
+		// Read ahead into the segment cache so playback never waits on the
+		// CDN and a forward seek usually starts from an already decrypted
+		// segment.
+		for k := 1; k <= segReadAhead; k++ {
+			s.prefetchSegment(st, i+k)
 		}
 
 		// Write to HTTP client (GStreamer). A failed write means the client
 		// has gone, so there is nobody left to abort for; log it only.
-		_, writeErr := w.Write(res.aacData)
-		s.putAACBuf(res.pooledAAC)
-		res.aacData = nil
-		res.pooledAAC = nil
+		_, writeErr := w.Write(data)
 		if writeErr != nil {
 			if ctx.Err() == nil && s.onLog != nil {
 				s.onLog(fmt.Sprintf("browserless stream: %s: segment %d/%d: write: %v", st.trackID, i+1, len(st.segments), writeErr))
@@ -1059,24 +1023,6 @@ func (s *StreamServer) putRawSegBuf(b *bytes.Buffer) {
 	}
 	b.Reset()
 	s.rawSegPool.Put(b)
-}
-
-func (s *StreamServer) getAACBuf() *[]byte {
-	if v := s.aacBufPool.Get(); v != nil {
-		p := v.(*[]byte)
-		*p = (*p)[:0]
-		return p
-	}
-	b := make([]byte, 0, 256<<10)
-	return &b
-}
-
-func (s *StreamServer) putAACBuf(p *[]byte) {
-	if p == nil || cap(*p) > maxPooledSegBufSize {
-		return
-	}
-	*p = (*p)[:0]
-	s.aacBufPool.Put(p)
 }
 
 func (s *StreamServer) getCDMBatchScratch() *cdmBatchScratch {

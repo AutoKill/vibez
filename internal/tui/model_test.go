@@ -762,7 +762,7 @@ func TestModel_RenderFooter_ContainsKeyHints(t *testing.T) {
 	m := newModel(nil)
 	m.width = 140
 	got := ansi.Strip(strings.Join(m.statusLines(m.width-2), "\n"))
-	if !strings.Contains(got, "command") || !strings.Contains(got, "vibe") {
+	if !strings.Contains(got, "command") || !strings.Contains(got, "discovery") {
 		t.Errorf("statusLines() should contain key hints, got %q", got)
 	}
 	if strings.Contains(got, "NORMAL") {
@@ -2221,35 +2221,12 @@ func TestHandleNormalKey_F_NoTrack_NoOp(t *testing.T) {
 	_ = cmd // no-op
 }
 
-func TestHandleNormalKey_D_OpensPicker(t *testing.T) {
-	mp := newMockPlayer()
-	m := newModel(mp)
-	track := &provider.Track{Title: "Seed Song", Artist: "Artist", ID: "seed"}
-	m.playerState.Track = track
+func TestHandleNormalKey_D_StartsDiscovery(t *testing.T) {
+	m := newModel(newMockPlayer())
+	m.playerState.Track = &provider.Track{Title: "Seed Song", Artist: "Artist", ID: "seed"}
 	cmd := m.handleNormalKey(tea.KeyPressMsg{Code: 'd', Text: "d"}, "d")
-	_ = cmd
-	if !m.vibe.PickerActive() {
-		t.Error("d key with track should open the metric picker")
-	}
-	if m.discovery.enabled {
-		t.Error("d key should not immediately start discovery; picker must be confirmed first")
-	}
-}
-
-func TestHandleNormalKey_D_ClosesPickerIfOpen(t *testing.T) {
-	mp := newMockPlayer()
-	m := newModel(mp)
-	track := &provider.Track{Title: "Seed Song", Artist: "Artist", ID: "seed"}
-	m.playerState.Track = track
-	// First d → opens picker.
-	m.handleNormalKey(tea.KeyPressMsg{Code: 'd', Text: "d"}, "d")
-	if !m.vibe.PickerActive() {
-		t.Fatal("expected picker to be active after first d")
-	}
-	// Second d → closes picker.
-	m.handleNormalKey(tea.KeyPressMsg{Code: 'd', Text: "d"}, "d")
-	if m.vibe.PickerActive() {
-		t.Error("second d should close the picker")
+	if cmd == nil || !m.discovery.enabled || !m.discovery.autoMode || m.discovery.similarity != 0.7 {
+		t.Fatal("d should start auto-discovery with the default similarity")
 	}
 }
 
@@ -2570,14 +2547,6 @@ func TestHandleSearchKey_CtrlR_StartRadioFromSelected(t *testing.T) {
 	}
 	if m.mode != modeSearch {
 		t.Error("ctrl+r should not close the search overlay, matching tab/shift+tab")
-	}
-}
-
-func TestHandleNormalKey_V_FocusVibe(t *testing.T) {
-	m := newModel(nil)
-	m.handleNormalKey(tea.KeyPressMsg{Code: 'v', Text: "v"}, "v")
-	if !m.vibe.IsFocused() {
-		t.Error("v key should focus the vibe panel")
 	}
 }
 
@@ -4182,14 +4151,6 @@ func TestHandleNormalKey_ActivePanel_ForwardKey(t *testing.T) {
 	_ = cmd
 }
 
-func TestHandleNormalKey_VibeFocused_RoutesToVibe(t *testing.T) {
-	m := newModel(nil)
-	m.vibe.Focus()
-	// Keys should go to vibe panel when it's focused.
-	cmd := m.handleNormalKey(tea.KeyPressMsg{Code: tea.KeyEsc}, "esc")
-	_ = cmd
-}
-
 func TestHandleSearchKey_Space_InsertsSpaceInQuery(t *testing.T) {
 	m := newModel(nil)
 	m.mode = modeSearch
@@ -4575,69 +4536,6 @@ func TestModel_ActivePanelEscCallsBackBeforeClose(t *testing.T) {
 	}
 	if m.activePanel != 0 {
 		t.Fatalf("activePanel = %d, want still open after Back handled", m.activePanel)
-	}
-}
-
-func TestEqualizerKeyPriority(t *testing.T) {
-	plyr := newMockPlayer()
-	m := newModel(plyr)
-
-	// Set up track state for seeking checks
-	m.playerState.Track = &provider.Track{ID: "t1", Title: "Song", Duration: 100 * time.Second}
-	m.playerState.Position = 50 * time.Second
-
-	// Open equalizer panel
-	eqIdx := -1
-	for i, p := range m.panels {
-		if p == m.eqP {
-			eqIdx = i
-			break
-		}
-	}
-	if eqIdx == -1 {
-		t.Fatal("eqP not found in panels")
-	}
-	m.activePanel = eqIdx
-
-	// Verify equalizer cursor is initially at 0
-	if m.eqP.m.Cursor() != 0 {
-		t.Fatalf("expected equalizer cursor to be 0, got %d", m.eqP.m.Cursor())
-	}
-
-	// 1. Send "right" arrow key. It should move equalizer cursor to 1, and NOT seek player.
-	m2, _ := m.Update(tea.KeyPressMsg{Text: "right"})
-	m = m2.(*Model)
-	if m.eqP.m.Cursor() != 1 {
-		t.Errorf("expected equalizer cursor to move to 1, got %d", m.eqP.m.Cursor())
-	}
-	if plyr.seekCalled {
-		t.Error("player seek was incorrectly called when pressing right key in equalizer")
-	}
-
-	// Reset mock player call tracking
-	plyr.seekCalled = false
-
-	// 2. Send "r" key. It should reset equalizer bands, and NOT cycle player repeat mode.
-	m.eqP.m.Bands()[0].Gain = 5.0
-	m.playerState.RepeatMode = player.RepeatModeAll
-
-	m3, _ := m.Update(tea.KeyPressMsg{Text: "r"})
-	m = m3.(*Model)
-	if m.eqP.m.Bands()[0].Gain != 0.0 {
-		t.Errorf("expected bands to reset to 0, got %f", m.eqP.m.Bands()[0].Gain)
-	}
-	// RepeatMode is managed by state update in the actual app, but locally it shouldn't have changed
-	if m.playerState.RepeatMode != player.RepeatModeAll {
-		t.Error("player repeat mode was incorrectly changed when pressing r in equalizer")
-	}
-
-	// 3. Send "space" key. It should fall through and toggle play/pause.
-	_, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeySpace})
-	if cmd != nil {
-		cmd()
-	}
-	if !plyr.playCalled && !plyr.pauseCalled {
-		t.Error("player play/pause was NOT called when pressing space in equalizer")
 	}
 }
 
@@ -5206,16 +5104,7 @@ func TestPaste_SanitizesANSIBiDiControlInvalidUTF8AndBoundsLength(t *testing.T) 
 		t.Fatalf("cmdBuf after paste = %q, want %q", m.cmdBuf, "save Caffè Notturno")
 	}
 
-	// 4. Vibe mode paste via Model.Update forwards sanitized content.
-	m.mode = modeNormal
-	m.vibe.Focus()
-	m.Update(tea.PasteMsg{Content: "\x1b[32mnight\t\u202edrive\x1b[0m\n"})
-	_, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
-	if cmd == nil {
-		t.Fatal("expected vibe submit cmd")
-	}
-
-	// 5. Normal mode with unfocused vibe ignores paste completely.
+	// 4. Normal mode ignores paste completely.
 	m2 := newModel(nil)
 	m2.Update(tea.PasteMsg{Content: "should be ignored"})
 	if m2.searchQuery != "" || m2.cmdBuf != "" {
@@ -5508,49 +5397,6 @@ func TestVolumeSaveDebounce_FlushesLatestGenAndOnQuit(t *testing.T) {
 	}
 }
 
-func TestVibeCommand_SelectsOMPAndKeywordBackends(t *testing.T) {
-	m := newModel(nil)
-	cmd := m.executeCommand("vibe omp haiku")
-	if cmd == nil {
-		t.Fatal("expected detectVibePlannerCmd after :vibe omp haiku")
-	}
-	if m.cfg.VibeBackend != "omp" || m.cfg.VibeModel != "haiku" {
-		t.Fatalf("cfg = (%q, %q), want (\"omp\", \"haiku\")", m.cfg.VibeBackend, m.cfg.VibeModel)
-	}
-	if !strings.Contains(m.errMsg, "omp haiku") {
-		t.Errorf("errMsg = %q, want confirmation containing omp haiku", m.errMsg)
-	}
-
-	if cmd := m.executeCommand("vibe unknown-backend"); cmd != nil {
-		t.Errorf("expected nil cmd on unknown backend")
-	}
-	if !strings.Contains(m.errMsg, "unknown backend") {
-		t.Errorf("errMsg = %q, want unknown backend error", m.errMsg)
-	}
-}
-
-func TestVibeCommand_RejectsInvalidModelFlags(t *testing.T) {
-	m := newModel(nil)
-	origBackend := m.cfg.VibeBackend
-	origModel := m.cfg.VibeModel
-
-	for _, cmdStr := range []string{
-		"vibe omp --tools=bash",
-		"vibe ollama qwen;id",
-		"vibe claude model with spaces",
-	} {
-		if cmd := m.executeCommand(cmdStr); cmd != nil {
-			t.Errorf("%q returned non-nil cmd, want rejection", cmdStr)
-		}
-		if !strings.Contains(m.errMsg, "invalid model name") {
-			t.Errorf("%q errMsg = %q, want 'invalid model name'", cmdStr, m.errMsg)
-		}
-		if m.cfg.VibeBackend != origBackend || m.cfg.VibeModel != origModel {
-			t.Fatalf("%q mutated cfg to (%q, %q), want (%q, %q)", cmdStr, m.cfg.VibeBackend, m.cfg.VibeModel, origBackend, origModel)
-		}
-	}
-}
-
 func TestExecuteCommand_LoginLogoutAndIntroURL(t *testing.T) {
 	m := newModel(nil)
 	m.width = 100
@@ -5634,9 +5480,6 @@ func TestLogout_TearsDownSessionAndPlaylistPickerNarrowWidth(t *testing.T) {
 	}
 
 	m.cfg.VibePrivacy = "local-only"
-	if cmd := m.executeCommand("vibe claude"); cmd != nil {
-		t.Fatal("expected :vibe claude to be blocked under vibe_privacy=local-only")
-	}
 	opts, _ := m.vibeDetectOptions()
 	if opts.AllowRemote || !opts.DisableCLI {
 		t.Fatalf("vibeDetectOptions with local-only = %+v, want AllowRemote=false DisableCLI=true", opts)

@@ -202,11 +202,9 @@ const (
 	NavTabHomeIdx = iota
 	NavTabLibraryIdx
 	NavTabQueueIdx
-	NavTabLyricsIdx
 	NavTabFeedIdx
-	NavTabEQIdx
 	NavTabSearchIdx
-	NavTabAboutIdx
+	NavTabLyricsIdx
 	NavTabCount
 )
 
@@ -340,22 +338,18 @@ func rebuildNavTabStyles() {
 		ColorPrimary,    // Home: violet/magenta
 		ColorSubtle,     // Library: sky cyan
 		ColorActive,     // Queue: mint green
-		ColorLove,       // Lyrics: rose pink
 		ColorAccentWarm, // Feed: amber gold
-		LerpColor(ColorActive, ColorSubtle, 0.48), // EQ: teal
-		ColorError,  // Search: coral red
-		ColorAccent, // About: indigo/blue
+		ColorError,      // Search: coral red
+		ColorLove,       // Lyrics: rose pink
 	}
 	// Extra distinct fallbacks for themes where Error==Love (e.g. Nord) or custom monochrome themes.
 	fallbacks := [NavTabCount]color.Color{
 		lipgloss.Color("#c084fc"),
 		lipgloss.Color("#38bdf8"),
 		lipgloss.Color("#34d399"),
-		lipgloss.Color("#f472b6"),
 		lipgloss.Color("#fbbf24"),
-		lipgloss.Color("#2dd4bf"),
 		ColorBear,
-		lipgloss.Color("#818cf8"),
+		lipgloss.Color("#f472b6"),
 	}
 	altPool := []color.Color{
 		lipgloss.Color("#c084fc"),

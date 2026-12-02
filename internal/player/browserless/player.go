@@ -974,9 +974,9 @@ func (p *Player) playTrackAt(t provider.Track, resumePos time.Duration) {
 		playURI := streamURL
 		seekOff := time.Duration(0)
 		if resumePos > 0 && (duration == 0 || resumePos < duration-2*time.Second) {
-			if startSeg, segOffset, ok := streamer.SeekTarget(streamID, resumePos); ok && startSeg > 0 {
-				seekOff = segOffset
-				playURI = fmt.Sprintf("%s?start_seg=%d", streamURL, startSeg)
+			if uri, landed, ok := streamer.SeekURI(streamURL, resumePos); ok && landed > 0 {
+				seekOff = landed
+				playURI = uri
 			}
 		}
 
@@ -1304,7 +1304,7 @@ func (p *Player) Seek(position time.Duration) error {
 		return nil
 	}
 
-	startSeg, segOffset, ok := streamer.SeekTarget(streamID, position)
+	seekURI, landed, ok := streamer.SeekURI(streamURL, position)
 	if !ok {
 		return nil
 	}
@@ -1314,14 +1314,13 @@ func (p *Player) Seek(position time.Duration) error {
 		p.mu.Unlock()
 		return nil
 	}
-	p.seekOffset = segOffset
+	p.seekOffset = landed
 	p.ended = false
 	p.clearResumeLocked()
-	p.state.Position = segOffset
+	p.state.Position = landed
 	s := p.state
 	p.mu.Unlock()
 
-	seekURI := fmt.Sprintf("%s?start_seg=%d", streamURL, startSeg)
 	p.withSink(func(sk audioSink) {
 		sk.PlayURI(seekURI)
 		if !wasPlaying {

@@ -110,7 +110,7 @@ func TestPadRight_NonPositiveWidth(t *testing.T) {
 // --- border integrity ---
 
 // TestView_StatusLinesRespectBorder is the regression guard for the status
-// hints ("v vibe", "R radio") spilling past the right border and breaking the
+// hints ("d discovery", "R radio") spilling past the right border and breaking the
 // vertical rule. Every rendered row must be exactly m.width columns wide.
 func TestView_StatusLinesRespectBorder(t *testing.T) {
 	for _, w := range []int{40, 60, 72, 80, 100, 120, 200} {
@@ -157,7 +157,7 @@ func TestStatusLines_NothingHidden(t *testing.T) {
 		m.radio.enabled = true
 
 		joined := strings.Join(m.statusLines(w-4), "\n")
-		for _, hint := range []string{"command", "vibe", "radio", "quit", "shuffle"} {
+		for _, hint := range []string{"command", "discovery", "radio", "quit", "shuffle"} {
 			if !containsAny(joined, strings.Split(hint, "|")) {
 				t.Errorf("width=%d: hint %q missing from status lines", w, hint)
 			}

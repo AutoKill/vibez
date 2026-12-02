@@ -68,9 +68,7 @@ type Config struct {
 	WSL bool `json:"wsl,omitempty"`
 	// AlbumArt starts the now-playing panel in the album-art view (the :art
 	// command toggles it at runtime and persists the choice here).
-	AlbumArt bool `json:"album_art,omitempty"`
-	// HomeLyrics shows Lyrics in the Home card and Vibe in the top menu.
-	HomeLyrics      bool             `json:"home_lyrics,omitempty"`
+	AlbumArt        bool             `json:"album_art,omitempty"`
 	RestoreSession  bool             `json:"restore_session,omitempty"`
 	PlaybackSession *PlaybackSession `json:"playback_session,omitempty"`
 	// ReducedMotion disables continuous 10 Hz glow animations during steady
@@ -168,24 +166,6 @@ func (c *Config) SetAlbumArt(on bool) {
 	}
 	c.stateMu.Lock()
 	c.AlbumArt = on
-	c.stateMu.Unlock()
-}
-
-func (c *Config) GetHomeLyrics() bool {
-	if c == nil {
-		return false
-	}
-	c.stateMu.RLock()
-	defer c.stateMu.RUnlock()
-	return c.HomeLyrics
-}
-
-func (c *Config) SetHomeLyrics(on bool) {
-	if c == nil {
-		return
-	}
-	c.stateMu.Lock()
-	c.HomeLyrics = on
 	c.stateMu.Unlock()
 }
 
@@ -470,7 +450,6 @@ func (c *Config) forPersistence() *Config {
 		EQBands:             slices.Clone(c.EQBands),
 		WSL:                 c.WSL,
 		AlbumArt:            c.AlbumArt,
-		HomeLyrics:          c.HomeLyrics,
 		RestoreSession:      c.RestoreSession,
 		PlaybackSession:     c.PlaybackSession,
 		MusicDir:            c.MusicDir,

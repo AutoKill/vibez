@@ -32,27 +32,11 @@ func TestAboutModel(t *testing.T) {
 		t.Error("expected nil command for unhandled key")
 	}
 
-	// Test Update with enter
-	cmd = m.Update(tea.KeyPressMsg{Text: "enter"})
-	if cmd == nil {
-		t.Fatal("expected non-nil command for enter key")
+	for _, k := range []string{"enter", "d"} {
+		if cmd := m.Update(tea.KeyPressMsg{Text: k}); cmd != nil {
+			t.Errorf("expected nil command for %q key", k)
+		}
 	}
-	_ = cmd() // run it
-
-	// Test View after open link status change
-	viewAfter := m.View()
-	plainAfter := stripANSI(viewAfter)
-	if !strings.Contains(plainAfter, "Opening donation link") {
-		t.Error("expected view to indicate that the donation link is opening")
-	}
-
-	// Test Update with d
-	m = NewAbout()
-	cmd = m.Update(tea.KeyPressMsg{Text: "d"})
-	if cmd == nil {
-		t.Fatal("expected non-nil command for d key")
-	}
-	_ = cmd()
 }
 
 var ansiRegex = regexp.MustCompile(`\x1b\[[0-9;]*[a-zA-Z]`)

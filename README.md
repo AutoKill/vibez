@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <strong>Apple Music in your terminal. Vibe-driven. Keyboard-first.</strong>
+  <strong>Apple Music in your terminal. Keyboard-first.</strong>
 </p>
 
 <p align="center">
@@ -47,11 +47,6 @@ Prefer playing offline? Launch `vibez --local` to play local audio files directl
 - **Audio format & capability telemetry** — Now Playing shows the active stream format alongside catalog capabilities (e.g. `AAC 256 (catalog: Hi-Res, Atmos)`) or the local file format (`FLAC`, `WAV`, `MP3`)
 - **Full playback controls** — play/pause, next, previous, seek ±10 s or jump to `:seek <seconds>`, volume adjustment, mute (`:mute`), repeat off/all/one (`r`), and shuffle (`s`)
 
-### 🎛️ 10-Band Parametric Equalizer
-
-- **Full-width equalizer panel (`e`)** — adjust 10 ISO bands (`32 Hz` – `16 kHz`) across ±12 dB in 0.5 dB steps
-- **Live & persistent** — changes apply immediately to the active native audio pipeline (GStreamer `equalizer-10bands` on Linux, biquad EQ on macOS and Windows) and persist automatically to config
-
 ### 🔍 Search, Library, Feed & Queue
 
 - **Real-time catalog search (`/`)** — search songs, albums, artists, and playlists as you type; vibez preserves your query, scroll offset, and selection across reopening Search
@@ -59,28 +54,25 @@ Prefer playing offline? Launch `vibez --local` to play local audio files directl
 - **Recommendation feed (`F`)** — explore Apple Music editorial and personalised shelves directly from the TUI
 - **Queue drawer (`q`)** — append (`tab` / `a`), insert next (`shift+tab`), reorder, remove, clear, start track-seeded radio (`R`), add to playlists (`p`), or `:save <name>` as an Apple Music playlist
 
-### 📝 Synced Lyrics (`y`)
+### 📝 Synced Lyrics on Home
 
 - **LRCLIB integration** — automatically fetches synced (including enhanced word-timed LRC) or plain lyrics for the playing track
-- **Live highlighting & lyric seeking** — follows playback in real time, and lets you scroll with `j`/`k` and press `enter` to seek directly to any synced lyric line
+- **Live highlighting** — the Home lyrics panel follows the current track and wraps text to fit the terminal
 
-### 🌀 Vibe Mode (`v`), Discovery (`d`), and Radio (`R`)
+### 🌀 Discovery (`d`) and Radio (`R`)
 
-- **Describe music in plain English** — press `v`, type your mood or activity ("late night coding", "Sunday morning chill"), and vibez builds and plays a queue of matching tracks
-- **Local AI planners (auto) & opt-in CLI agents** — `"auto"` uses only local on-device HTTP runtimes (**◉ Ollama** on `:11434`, **◈ LM Studio** on `:1234`, or a custom `"vibe_endpoint"`) and falls back instantly to the built-in keyword mood engine (**⌕ Keyword**). Installed CLI agents (**π `omp`**, **✳ `claude`**, **✦ `gemini`**, **⎔ `codex`**, **❖ `copilot`**, **⟡ `opencode`**, **◇ `llm`**) can be opted into explicitly via `:vibe <cli> [model]` or `"vibe_backend": "<cli>"`, running in a hermetic tool-disabled sandbox
-- **Switch backends anytime** — run `:vibe` to inspect the active planner or `:vibe <auto|omp|ollama|lmstudio|llamacpp|gemini|copilot|opencode|claude|codex|llm|keyword> [model]` (e.g. `:vibe omp` or `:vibe ollama qwen2.5:7b`) to switch on the fly
-- **Catalog-grounded results** — resolves `(Artist, Title)` seed tracks and search queries in parallel against your active provider (filtering out karaoke/tribute covers)
-- **Discovery Mode (`d` / `:discover <n>|auto`)** — open a 5-step similarity picker (`same artist` to `pure discovery`), dial similarity live with `+`/`-`, and auto-queue related tracks continuously or in batches
+- **Discovery Mode** — toggle continuous discovery with `d`, adjust similarity with `+`/`-`, or queue a batch with `:discover <n>`
+
 - **Radio Mode (`R` / `ctrl+r`)** — seed an endless Apple Music station from the playing track, a queued track, or a search result
 
 ### 📂 Local & Hybrid Playback (`--local` / `--hybrid`)
 
 - **Standalone offline player (`--local`)** — scan `--music-dir` recursively and play local audio libraries without an Apple Music account
-- **Hybrid lossless substitution (`--hybrid`)** — keep your Apple Music queues, playlists, Discovery, and Vibe Mode, while automatically playing matching local lossless files (`.flac`, ALAC `.m4a`, `.wav`, `.aiff` via ISRC or strict metadata match) whenever present on disk
+- **Hybrid lossless substitution (`--hybrid`)** — keep your Apple Music queues, playlists and Discovery, while automatically playing matching local lossless files (`.flac`, ALAC `.m4a`, `.wav`, `.aiff` via ISRC or strict metadata match) whenever present on disk
 
 ### 🖼️ Terminal UI, Cover Art & Themes
 
-- **Album-art view (`:art`)** — renders track artwork as dithered Unicode sextants (or half-blocks on Terminal.app) in 256+ color terminals
+- **Album-art view (`:art`)** — shows the real cover image in kitty and Ghostty (kitty graphics protocol; set `VIBEZ_KITTY_GRAPHICS=0` to opt out), otherwise renders it as dithered Unicode sextants (or half-blocks on Terminal.app) in 256+ color terminals
 - **Vim-first UX** — `j`/`k`/`gg`/`G` navigation, `:` command palette with Tab completion, `:debug-logs` viewer, and an animated bear mascot that dances while music plays
 - **Built-in & custom themes** — ships with `default`, `dracula`, `gruvbox`, and `nord`, plus hot-customisable JSON palettes
 
@@ -90,7 +82,7 @@ Prefer playing offline? Launch `vibez --local` to play local audio files directl
 - **Windows SMTC** — native System Media Transport Controls for hardware media keys, volume flyout, and desktop widgets such as YASB
 - **Discord Rich Presence** — displays the playing track, artist, album, cover art, and timestamps (disable with `--no-discord` or `"discord_rpc": false`)
 - **Last.fm scrobbling** — connect once with `vibez auth lastfm login`
-- **Built-in updater** — checks GitHub Releases on startup with checksum verification and seamless restart (skip with `--no-update`)
+- **Built-in updater** — off by default. Use `--no-update=false` to enable checks and installs from upstream GitHub Releases.
 
 ---
 
@@ -188,7 +180,7 @@ vibez version                              # print version info
 | `--music-dir <path>` | Path to local music directory (persisted to `config.json`) |
 | `--config <path>` | Custom config file path (defaults to `~/.config/vibez/config.json` or `%APPDATA%\vibez\config.json`) |
 | `--no-discord` | Disable Discord Rich Presence for this session |
-| `--no-update` | Skip automatic startup update check |
+| `--no-update` | Skip automatic update checks and installs (default) |
 | `--mem-profiling` | Display live process RSS memory usage in the TUI header |
 | `--debug` | Enable debug logging to stderr |
 
@@ -282,13 +274,9 @@ Set `"theme": "<name>"` in `config.json` and restart vibez.
 | `l` | Toggle Library panel |
 | `L` | Reset Library panel to top level and open it |
 | `q` | Toggle Queue panel |
-| `y` | Toggle Lyrics panel |
 | `F` | Toggle Recommendation Feed panel |
-| `e` | Toggle Equalizer panel |
-| `v` | Focus Vibe Mode input |
-| `d` | Open Discovery similarity picker / toggle Discovery Mode off |
+| `d` | Toggle Discovery Mode |
 | `R` | Toggle Radio Mode seeded by the currently playing track |
-| `?` | Toggle About & support panel |
 | `:q` / `ctrl+c` | Quit |
 
 ### Search (`/`)
@@ -333,30 +321,6 @@ Search retains your last query, result list, scroll offset, and open artist view
 | `R` | Toggle Radio Mode seeded by the highlighted queue track |
 | `esc` / `q` | Close queue panel |
 
-### Lyrics (`y`)
-
-| Key | Action |
-|-----|--------|
-| `↑` / `k`, `↓` / `j` | Scroll lyrics / move lyric cursor |
-| `gg` / `G` | Jump to top / bottom |
-| `enter` | Seek directly to the highlighted lyric line (synced LRC tracks) |
-| `esc` / `y` | Close lyrics panel |
-
-### Equalizer (`e`)
-
-| Key | Action |
-|-----|--------|
-| `←` / `h`, `→` / `l` | Select frequency band |
-| `↑` / `k`, `↓` / `j` | Adjust band gain (±0.5 dB, range `-12` to `+12 dB`) |
-| `0` | Reset current band to 0 dB |
-| `r` | Reset all bands to flat |
-| `esc` / `e` | Close equalizer panel |
-
-### Discovery (`d`) & About (`?`)
-
-- **Discovery picker:** `↑`/`↓` or `j`/`k` choose similarity preset (`0.95` same artist → `0.10` pure discovery), `enter` confirms, `+`/`-` adjust on the fly, `d` stops discovery.
-- **About (`?`):** `enter` or `d` opens the Ko-fi support page in your browser.
-
 ### Command mode (`:`)
 
 Press `:` anywhere to open the command bar. Use `↑`/`↓` (`ctrl+p`/`ctrl+n`) and `tab` for autocomplete:
@@ -374,8 +338,6 @@ Press `:` anywhere to open the command bar. Use `↑`/`↓` (`ctrl+p`/`ctrl+n`) 
 | `:art` | Toggle cover-art mode in the Now Playing panel (saved to config) |
 | `:debug-logs` | Toggle the debug log panel |
 | `:rescan` | Rescan local music directory in the background (hybrid mode) |
-| `:about` | Open the About & support panel |
-| `:donate` | Open Ko-fi donation page in browser |
 | `:q` / `:quit` | Quit vibez |
 
 ---
@@ -410,10 +372,6 @@ Configuration is stored as JSON at `~/.config/vibez/config.json` on Linux/macOS 
 | `hybrid_playback` | Prefer matching local lossless files in Apple Music queues (`--hybrid` enables for the current launch only) | `false` |
 | `discord_rpc` | Enable Discord Rich Presence (`--no-discord` overrides at runtime) | `true` |
 | `discord_client_id` | Custom Discord application ID override | `""` |
-| `vibe_backend` | Vibe planner: `"auto"`, `"ollama"`, `"lmstudio"`, `"llamacpp"`, `"openai"` (OpenAI-compat local URL), `"keyword"` | `"auto"` |
-| `vibe_model` | Optional model name override for the Vibe LLM planner | auto-detected |
-| `vibe_endpoint` | Custom URL for Ollama / LM Studio / `llama-server` / OpenAI-compatible runtime | local defaults |
-| `vibe_timeout` | Timeout for LLM Vibe planning (e.g. `"30s"`, `"1m"`) | `"30s"` |
 | `auth_port` | Localhost callback port during `vibez auth login` | `7777` |
 | `storefront` | Override Apple Music storefront code (auto-detected on login) | `""` |
 | `wsl` | Audio buffer tuning hint for WSL2 environments | `false` |

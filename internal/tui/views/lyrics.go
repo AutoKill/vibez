@@ -8,6 +8,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/simone-vibes/vibez/internal/lyrics"
 	"github.com/simone-vibes/vibez/internal/provider"
 	"github.com/simone-vibes/vibez/internal/tui/styles"
@@ -17,6 +18,12 @@ import (
 // to seek playback to that line's timestamp.
 type LyricsSeekMsg struct {
 	Position time.Duration
+}
+
+type lyricRow struct {
+	line  int
+	text  string
+	start int // byte offset within the original lyric line
 }
 
 // LyricsModel renders a scrollable lyrics panel.
@@ -33,9 +40,16 @@ type LyricsModel struct {
 	activeWords int  // number of highlighted words on active line
 	cursor      int  // index of the user-selected line (-1 = none)
 	follow      bool // true when viewport/cursor follows playback automatically
-	scroll      int  // index of the top visible line
+	scroll      int  // index of the top visible wrapped row
+	rows        []lyricRow
+	lineRows    []int // first wrapped row for each lyric line, followed by the total row count
 	width       int
 	height      int
+
+	// manualScrollAt records the last free (mouse-wheel) scroll; auto-follow
+	// resumes lyricsFollowResume after it.
+	manualScrollAt time.Time
+	now            func() time.Time
 
 	viewDirty          bool
 	cachedView         string
@@ -45,7 +59,38 @@ type LyricsModel struct {
 }
 
 func NewLyrics() *LyricsModel {
-	return &LyricsModel{currentIdx: -1, cursor: -1, follow: true, viewDirty: true}
+	return &LyricsModel{currentIdx: -1, cursor: -1, follow: true, viewDirty: true, now: time.Now}
+}
+
+// lyricsFollowResume is how long auto-follow stays paused after a wheel scroll.
+const lyricsFollowResume = 4 * time.Second
+
+func (l *LyricsModel) clock() time.Time {
+	if l.now == nil {
+		return time.Now()
+	}
+	return l.now()
+}
+
+// Scroll moves the viewport by delta wrapped rows without moving the selection.
+// For synced lyrics it pauses auto-follow; following resumes
+// lyricsFollowResume after the last scroll.
+func (l *LyricsModel) Scroll(delta int) {
+	if len(l.rows) == 0 {
+		return
+	}
+	next := max(0, min(l.scroll+delta, l.maxScroll()))
+	changed := next != l.scroll
+	if l.synced {
+		changed = changed || l.follow || l.cursor >= 0
+		l.follow = false
+		l.cursor = -1
+		l.manualScrollAt = l.clock()
+	}
+	l.scroll = next
+	if changed {
+		l.invalidateView()
+	}
 }
 
 func (l *LyricsModel) invalidateView() {
@@ -84,6 +129,8 @@ func (l *LyricsModel) Reset() {
 func (l *LyricsModel) resetState(loading bool) {
 	l.loading = loading
 	l.lines = nil
+	l.rows = nil
+	l.lineRows = nil
 	l.synced = false
 	l.sorted = false
 	l.errMsg = ""
@@ -103,12 +150,15 @@ func (l *LyricsModel) SetLyrics(res *lyrics.Result, err error) {
 	if err != nil {
 		l.errMsg = provider.Clean(err.Error())
 		l.lines = nil
+		l.rows = nil
+		l.lineRows = nil
 		l.sorted = false
 		l.invalidateView()
 		return
 	}
 	l.lines = res.Lines
 	l.synced = res.Synced
+	l.wrapLines()
 	l.sorted = linesAreSorted(res.Lines)
 	l.errMsg = ""
 	l.pos = 0
@@ -156,6 +206,12 @@ func (l *LyricsModel) SetPosition(pos time.Duration) {
 	}
 	l.pos = pos
 	idx := l.findLineIndex(pos)
+	if !l.follow && l.cursor < 0 && l.clock().Sub(l.manualScrollAt) >= lyricsFollowResume {
+		l.follow = true
+		l.cursor = idx
+		l.centerOn(idx)
+		l.invalidateView()
+	}
 	if idx == l.currentIdx {
 		if idx >= 0 && len(l.lines[idx].Words) > 0 {
 			if wc := countActiveWords(l.lines[idx].Words, pos); wc != l.activeWords {
@@ -203,12 +259,37 @@ func (l *LyricsModel) visibleRows() int {
 	return max(l.height, 1)
 }
 
+func (l *LyricsModel) maxScroll() int {
+	return max(0, len(l.rows)-l.visibleRows())
+}
+
+func (l *LyricsModel) wrapLines() {
+	l.rows = l.rows[:0]
+	l.lineRows = make([]int, 0, len(l.lines)+1)
+	width := l.width
+	if l.synced && width >= 4 {
+		// Leave room for the cursor marker without reflowing when selection moves.
+		width -= 2
+	}
+	for i, line := range l.lines {
+		l.lineRows = append(l.lineRows, len(l.rows))
+		offset := 0
+		for row := range strings.SplitSeq(ansi.Wrap(line.Text, width, ""), "\n") {
+			start := strings.Index(line.Text[offset:], row)
+			if start >= 0 {
+				start += offset
+				offset = start + len(row)
+			}
+			l.rows = append(l.rows, lyricRow{line: i, text: row, start: start})
+		}
+	}
+	l.lineRows = append(l.lineRows, len(l.rows))
+}
+
 func (l *LyricsModel) centerOn(idx int) {
 	if idx >= 0 && l.height > 0 {
-		rows := l.visibleRows()
-		target := idx - rows/2
-		maxScroll := max(0, len(l.lines)-rows)
-		l.scroll = max(0, min(target, maxScroll))
+		l.scroll = max(0, min(l.lineRows[idx]-l.visibleRows()/2, l.maxScroll()))
+		l.ensureCursorVisible()
 	}
 }
 
@@ -216,14 +297,14 @@ func (l *LyricsModel) ensureCursorVisible() {
 	if l.cursor < 0 {
 		return
 	}
-	rows := l.visibleRows()
-	if l.cursor < l.scroll {
-		l.scroll = l.cursor
-	} else if l.cursor >= l.scroll+rows {
-		l.scroll = l.cursor - rows + 1
+	first, end := l.lineRows[l.cursor], l.lineRows[l.cursor+1]
+	height := l.visibleRows()
+	if first < l.scroll || end-first > height {
+		l.scroll = first
+	} else if end > l.scroll+height {
+		l.scroll = end - height
 	}
-	maxScroll := max(0, len(l.lines)-rows)
-	l.scroll = max(0, min(l.scroll, maxScroll))
+	l.scroll = max(0, min(l.scroll, l.maxScroll()))
 }
 
 // SetSize updates the panel dimensions (called on window resize).
@@ -231,12 +312,23 @@ func (l *LyricsModel) SetSize(w, h int) {
 	if l.width == w && l.height == h {
 		return
 	}
-	l.width = w
 	l.height = h
-	if l.follow {
-		l.centerOn(l.currentIdx)
-	} else {
-		l.ensureCursorVisible()
+	if l.width != w {
+		topLine := 0
+		if l.scroll < len(l.rows) {
+			topLine = l.rows[l.scroll].line
+		}
+		l.width = w
+		l.wrapLines()
+		l.scroll = l.lineRows[topLine]
+	}
+	l.scroll = min(l.scroll, l.maxScroll())
+	if l.synced {
+		if l.follow {
+			l.centerOn(l.currentIdx)
+		} else {
+			l.ensureCursorVisible()
+		}
 	}
 	l.invalidateView()
 }
@@ -259,12 +351,23 @@ func (l *LyricsModel) Update(msg tea.KeyPressMsg) tea.Cmd {
 		}
 		switch msg.String() {
 		case "j", "down":
+			first, end := l.lineRows[l.cursor], l.lineRows[l.cursor+1]
+			if end-first > l.visibleRows() && l.scroll+l.visibleRows() < end {
+				l.follow = false
+				l.scroll = max(first, l.scroll+1)
+				return nil
+			}
 			if l.cursor < len(l.lines)-1 {
 				l.cursor++
 			}
 			l.follow = l.cursor == l.currentIdx
 			l.ensureCursorVisible()
 		case "k", "up":
+			if first := l.lineRows[l.cursor]; l.scroll > first {
+				l.follow = false
+				l.scroll--
+				return nil
+			}
 			if l.cursor > 0 {
 				l.cursor--
 			}
@@ -293,7 +396,7 @@ func (l *LyricsModel) Update(msg tea.KeyPressMsg) tea.Cmd {
 		return nil
 	}
 
-	maxScroll := max(0, len(l.lines)-l.visibleRows())
+	maxScroll := l.maxScroll()
 	switch msg.String() {
 	case "j", "down":
 		if l.scroll < maxScroll {
@@ -311,19 +414,28 @@ func (l *LyricsModel) Update(msg tea.KeyPressMsg) tea.Cmd {
 	return nil
 }
 
-// renderActiveLine renders the currently playing lyric line, highlighting individual
-// words up to l.pos when enhanced LRC word timestamps are available.
-func (l *LyricsModel) renderActiveLine(line lyrics.Line, current, upcoming lipgloss.Style) string {
-	if len(line.Words) == 0 {
-		return current.Render(line.Text)
+// renderActiveRow highlights the timed words that overlap one wrapped row.
+func (l *LyricsModel) renderActiveRow(row lyricRow, current, upcoming lipgloss.Style) string {
+	words := l.lines[row.line].Words
+	if len(words) == 0 || row.start < 0 {
+		return current.Render(row.text)
 	}
 	var sb strings.Builder
-	for _, w := range line.Words {
-		if w.Start <= l.pos {
-			sb.WriteString(current.Render(w.Text))
-		} else {
-			sb.WriteString(upcoming.Render(w.Text))
+	offset, end := 0, row.start+len(row.text)
+	for _, word := range words {
+		next := offset + len(word.Text)
+		start, stop := max(offset, row.start), min(next, end)
+		if start < stop {
+			style := upcoming
+			if word.Start <= l.pos {
+				style = current
+			}
+			sb.WriteString(style.Render(row.text[start-row.start : stop-row.start]))
 		}
+		if next >= end {
+			break
+		}
+		offset = next
 	}
 	return sb.String()
 }
@@ -355,29 +467,28 @@ func (l *LyricsModel) View() string {
 	case len(l.lines) == 0:
 		rendered = "\n" + muted.Render("no lyrics found")
 	default:
-		end := min(l.scroll+l.visibleRows(), len(l.lines))
+		end := min(l.scroll+l.visibleRows(), len(l.rows))
 		var sb strings.Builder
 		sb.Grow((end - l.scroll) * 48)
 
 		for i := l.scroll; i < end; i++ {
-			line := l.lines[i]
-			text := line.Text
-			if text == "" {
-				if !l.follow && l.synced && i == l.cursor {
-					sb.WriteString(selected.Render("▸ ♪"))
-				}
-				sb.WriteByte('\n')
-				continue
-			}
+			row := l.rows[i]
 			switch {
-			case !l.follow && l.synced && i == l.cursor && i != l.currentIdx:
-				sb.WriteString(selected.Render("▸ " + text))
-			case i == l.currentIdx:
-				sb.WriteString(l.renderActiveLine(line, current, normal))
-			case l.synced && i < l.currentIdx:
-				sb.WriteString(muted.Render(text))
+			case !l.follow && l.synced && row.line == l.cursor && row.line != l.currentIdx:
+				text := row.text
+				if i == l.lineRows[row.line] && (l.width <= 0 || l.width >= 4) {
+					if text == "" {
+						text = "♪"
+					}
+					text = "▸ " + text
+				}
+				sb.WriteString(selected.Render(text))
+			case row.line == l.currentIdx:
+				sb.WriteString(l.renderActiveRow(row, current, normal))
+			case l.synced && row.line < l.currentIdx:
+				sb.WriteString(muted.Render(row.text))
 			default:
-				sb.WriteString(normal.Render(text))
+				sb.WriteString(normal.Render(row.text))
 			}
 			sb.WriteByte('\n')
 		}

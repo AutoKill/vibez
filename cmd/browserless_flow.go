@@ -445,17 +445,19 @@ func runBrowserlessFlow(cfg *config.Config, opts tui.Options, onUserToken, onSto
 				_ = cfg.Save("")
 			case auth.DeveloperTokenRejected:
 				devTokenRejected = true
-				res := updater.UpdateNow(version.Version, noUpdate, func(msg string) {
-					prog.Send(tui.InitStatusMsg(msg))
-				})
-				if res.Outcome == updater.OutcomeInstalled {
-					restartExe <- res.Exe
-					prog.Send(tui.RestartMsg{})
-					return
-				}
 				statusMsg := auth.DeveloperTokenStatus
-				if advice := res.Advice(); advice != "" {
-					statusMsg = auth.DeveloperTokenPrefix + " - " + advice
+				if !noUpdate {
+					res := updater.UpdateNow(version.Version, false, func(msg string) {
+						prog.Send(tui.InitStatusMsg(msg))
+					})
+					if res.Outcome == updater.OutcomeInstalled {
+						restartExe <- res.Exe
+						prog.Send(tui.RestartMsg{})
+						return
+					}
+					if advice := res.Advice(); advice != "" {
+						statusMsg = auth.DeveloperTokenPrefix + " - " + advice
+					}
 				}
 				prog.Send(tui.InitStatusMsg(statusMsg))
 			case auth.TokensValid:
@@ -553,7 +555,8 @@ func runBrowserlessFlow(cfg *config.Config, opts tui.Options, onUserToken, onSto
 		})
 	}()
 
-	_, err := prog.Run()
+	final, err := prog.Run()
+	tui.ReleaseGraphics(final)
 	cancelScan()
 	hybridState.closeAndWait()
 	if stopRPC != nil {

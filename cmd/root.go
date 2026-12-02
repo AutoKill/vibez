@@ -35,8 +35,8 @@ var noDiscord bool
 
 var rootCmd = &cobra.Command{
 	Use:   "vibez",
-	Short: "vibez — a vibe-driven music player for your terminal",
-	Long:  "vibez — a vibe-driven music player for your terminal.\n\nRun without arguments to open the TUI.",
+	Short: "vibez — an Apple Music player for your terminal",
+	Long:  "vibez — an Apple Music player for your terminal.\n\nRun without arguments to open the TUI.",
 	RunE:  runTUI,
 }
 
@@ -52,7 +52,7 @@ func init() {
 	rootCmd.PersistentFlags().BoolVar(&debug, "debug", false, "enable debug logging")
 	rootCmd.PersistentFlags().BoolVar(&memProfiling, "mem-profiling", false, "show live RSS in the header")
 	rootCmd.PersistentFlags().BoolVar(&demo, "demo", false, "run with built-in fake data — no Apple account or internet required")
-	rootCmd.PersistentFlags().BoolVar(&noUpdate, "no-update", false, "skip automatic update check on startup")
+	rootCmd.PersistentFlags().BoolVar(&noUpdate, "no-update", true, "skip automatic update checks and installs")
 	rootCmd.PersistentFlags().BoolVar(&local, "local", false, "run with local music files (no Apple account required)")
 	rootCmd.PersistentFlags().BoolVar(&hybrid, "hybrid", false, "play matching local lossless files from music_dir in Apple Music queues")
 	rootCmd.PersistentFlags().StringVar(&musicDir, "music-dir", "", "path to your music directory (saved to config)")
@@ -143,7 +143,8 @@ func runTUI(_ *cobra.Command, _ []string) error {
 		prog := tea.NewProgram(tui.New(cfg, prov, plyr, opts))
 		stopRPC := startDiscordRPC(cfg, plyr, func(msg string) { prog.Send(tui.DebugLogMsg(msg)) })
 		defer stopRPC()
-		_, err = prog.Run()
+		final, err := prog.Run()
+		tui.ReleaseGraphics(final)
 		return err
 	}
 
@@ -155,7 +156,8 @@ func runTUI(_ *cobra.Command, _ []string) error {
 		opts.IconPath = iconPath
 		opts.Backend = "Demo mode · built-in fake tracks, no credentials required"
 		prog := tea.NewProgram(tui.New(cfg, dp, p, opts))
-		_, err = prog.Run()
+		final, err := prog.Run()
+		tui.ReleaseGraphics(final)
 		return err
 	}
 

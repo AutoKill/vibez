@@ -1,11 +1,13 @@
 package views
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/simone-vibes/vibez/internal/lyrics"
 )
 
@@ -144,5 +146,110 @@ func TestLyricsModel_BinarySearchAndViewCache(t *testing.T) {
 	m.SetPosition(11 * time.Second)
 	if m.currentIdx != 2 || m.activeWords != 1 || !m.viewDirty {
 		t.Fatalf("after backward seek 11s: idx=%d words=%d dirty=%v", m.currentIdx, m.activeWords, m.viewDirty)
+	}
+}
+
+func TestLyricsModel_WrapsSyncedLinesAndFollowsPlayback(t *testing.T) {
+	m := NewLyrics()
+	m.SetSize(14, 4)
+	m.SetLyrics(&lyrics.Result{Synced: true, Lines: []lyrics.Line{
+		{Text: "Previous line"},
+		{Start: time.Second, Text: "one two three four five", Words: []lyrics.Word{
+			{Start: time.Second, Text: "one two "},
+			{Start: 2 * time.Second, Text: "three four "},
+			{Start: 3 * time.Second, Text: "five"},
+		}},
+		{Start: 4 * time.Second, Text: "Last line"},
+	}}, nil)
+	m.SetPosition(2 * time.Second)
+	view := ansi.Strip(m.View())
+	for _, want := range []string{"one two", "three four", "five"} {
+		if !strings.Contains(view, want+"\n") {
+			t.Fatalf("wrapped lyrics missing %q in %q", want, view)
+		}
+	}
+	for row := range strings.SplitSeq(view, "\n") {
+		if ansi.StringWidth(row) > 14 {
+			t.Fatalf("row wider than the panel: %q", row)
+		}
+	}
+	m.SetSize(32, 4)
+	if view := ansi.Strip(m.View()); !strings.Contains(view, "one two three four five\n") {
+		t.Fatalf("wider viewport did not reflow lyrics: %q", view)
+	}
+}
+
+func TestLyricsModel_ScrollsWrappedPlainLyrics(t *testing.T) {
+	m := NewLyrics()
+	m.SetSize(9, 2)
+	m.SetLyrics(&lyrics.Result{Lines: []lyrics.Line{{Text: "first second third fourth"}}}, nil)
+	if got := ansi.Strip(m.View()); got != "first\nsecond\n" {
+		t.Fatalf("first viewport = %q", got)
+	}
+	m.Update(tea.KeyPressMsg{Code: 'G', Text: "G"})
+	if got := ansi.Strip(m.View()); got != "third\nfourth\n" {
+		t.Fatalf("last viewport = %q", got)
+	}
+}
+
+func TestLyricsModel_WheelScrollPausesThenResumesFollow(t *testing.T) {
+	now := time.Unix(1000, 0)
+	m := NewLyrics()
+	m.now = func() time.Time { return now }
+	m.SetSize(40, 4)
+	lines := make([]lyrics.Line, 20)
+	for i := range lines {
+		lines[i] = lyrics.Line{Start: time.Duration(i) * time.Second, Text: fmt.Sprintf("line %02d", i)}
+	}
+	m.SetLyrics(&lyrics.Result{Synced: true, Lines: lines}, nil)
+	m.SetPosition(10 * time.Second)
+	if !strings.HasPrefix(ansi.Strip(m.View()), "line 08") {
+		t.Fatalf("expected viewport centered on line 10, got:\n%s", ansi.Strip(m.View()))
+	}
+
+	m.Scroll(-5)
+	if m.follow || m.cursor != -1 || m.scroll != 3 {
+		t.Fatalf("after scroll: follow=%v cursor=%d scroll=%d", m.follow, m.cursor, m.scroll)
+	}
+	if strings.Contains(m.View(), "▸") {
+		t.Fatalf("wheel scroll must not show a selection marker:\n%s", ansi.Strip(m.View()))
+	}
+
+	// Playback advancing shortly after the scroll keeps the viewport put.
+	now = now.Add(time.Second)
+	m.SetPosition(11 * time.Second)
+	if m.follow || m.scroll != 3 {
+		t.Fatalf("follow resumed too early: follow=%v scroll=%d", m.follow, m.scroll)
+	}
+
+	// Scrolling clamps at both ends.
+	m.Scroll(-100)
+	if m.scroll != 0 {
+		t.Fatalf("scroll = %d, want 0", m.scroll)
+	}
+	m.Scroll(100)
+	if m.scroll != m.maxScroll() {
+		t.Fatalf("scroll = %d, want %d", m.scroll, m.maxScroll())
+	}
+
+	// After the idle window, follow resumes even if the line hasn't changed.
+	now = now.Add(lyricsFollowResume)
+	m.SetPosition(11 * time.Second)
+	if !m.follow || m.cursor != 11 || m.scroll != 9 {
+		t.Fatalf("after resume: follow=%v cursor=%d scroll=%d", m.follow, m.cursor, m.scroll)
+	}
+}
+
+func TestLyricsModel_WheelScrollPlainLyrics(t *testing.T) {
+	m := NewLyrics()
+	m.SetSize(40, 3)
+	m.SetLyrics(&lyrics.Result{Lines: []lyrics.Line{{Text: "a"}, {Text: "b"}, {Text: "c"}, {Text: "d"}, {Text: "e"}}}, nil)
+	m.Scroll(1)
+	if got := ansi.Strip(m.View()); !strings.HasPrefix(got, "b\n") {
+		t.Fatalf("expected view to start at b, got:\n%s", got)
+	}
+	m.Scroll(10)
+	if m.scroll != 2 {
+		t.Fatalf("scroll = %d, want 2", m.scroll)
 	}
 }

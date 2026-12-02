@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/simone-vibes/vibez/internal/player/browserless/mp4"
 	"time"
 
 	"github.com/simone-vibes/vibez/internal/provider"
@@ -218,8 +220,12 @@ func TestSeekTargetAndPlayerSeek(t *testing.T) {
 		t.Fatalf("Seek(14s) returned error: %v", err)
 	}
 	st, _ := p.GetState()
-	if st.Position != 12*time.Second {
-		t.Errorf("Position after Seek(14s) = %v, want 12s (start of segment 2)", st.Position)
+	if st.Position != 14*time.Second {
+		t.Errorf("Position after Seek(14s) = %v, want 14s (exact target, not segment start)", st.Position)
+	}
+	if uri, landed, ok := s.SeekURI(p.curStreamURL, 14*time.Second); !ok || landed != 14*time.Second ||
+		uri != "http://127.0.0.1:4321/stream/s1/tok.aac?start_seg=2&skip_ms=2000" {
+		t.Errorf("SeekURI(14s) = (%q, %v, %v)", uri, landed, ok)
 	}
 }
 
@@ -903,5 +909,227 @@ func TestHandleStreamRawUploadUpstreamStallStillTriggersTimeout(t *testing.T) {
 	}
 	if !errors.Is(failErr, context.Canceled) {
 		t.Fatalf("failErr = %v, want context.Canceled from stall timer", failErr)
+	}
+}
+
+func TestHandleStreamSeekServesCachedSegmentsWithoutUpstreamFetch(t *testing.T) {
+	body := []byte("0123456789abcdefghij")
+	var fetches atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fetches.Add(1)
+		http.ServeContent(w, r, "upload.mp3", time.Time{}, bytes.NewReader(body))
+	}))
+	t.Cleanup(upstream.Close)
+
+	s := &StreamServer{
+		authToken: "tok",
+		streams: map[string]*trackStream{
+			"s1": {
+				trackID: "i.abc",
+				segments: []segmentRef{
+					{uri: upstream.URL, offset: 0, length: 8, duration: 4},
+					{uri: upstream.URL, offset: 8, length: 8, duration: 4},
+					{uri: upstream.URL, offset: 16, length: 4, duration: 2},
+				},
+				raw:       true,
+				rawFormat: rawFormat{ext: ".mp3", contentType: "audio/mpeg", seekable: true},
+			},
+		},
+	}
+	get := func(query string) string {
+		req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/stream/s1/tok.mp3"+query, nil)
+		req.RemoteAddr = "127.0.0.1:40000"
+		rr := httptest.NewRecorder()
+		s.handleStream(rr, req)
+		return rr.Body.String()
+	}
+
+	if got := get(""); got != string(body) {
+		t.Fatalf("initial body = %q, want %q", got, body)
+	}
+	s.bgWg.Wait()
+	before := fetches.Load()
+
+	if got := get("?start_seg=1"); got != string(body[8:]) {
+		t.Fatalf("seek body = %q, want %q", got, body[8:])
+	}
+	if got := get("?start_seg=2"); got != string(body[16:]) {
+		t.Fatalf("seek body = %q, want %q", got, body[16:])
+	}
+	s.bgWg.Wait()
+	if after := fetches.Load(); after != before {
+		t.Errorf("seeks made %d upstream fetches, want 0 (segments should come from cache)", after-before)
+	}
+
+	s.releaseStreams([]evictedStream{{stream: s.streams["s1"]}})
+	if _, ok := s.streams["s1"].segCache.lookup(1); ok {
+		t.Error("segment cache not cleared on release")
+	}
+}
+
+func TestSegmentCacheEvictsFarthestSegments(t *testing.T) {
+	var c segmentCache
+	seg := make([]byte, maxSegCacheBytes/4)
+	for i := 1; i <= 4; i++ {
+		c.storeLocked(i, seg)
+	}
+	c.storeLocked(5, seg)
+	if _, ok := c.lookup(1); ok {
+		t.Error("segment 1 (farthest from 5) should have been evicted")
+	}
+	for i := 2; i <= 5; i++ {
+		if _, ok := c.lookup(i); !ok {
+			t.Errorf("segment %d evicted, want kept", i)
+		}
+	}
+	if c.bytes > maxSegCacheBytes {
+		t.Errorf("cache bytes = %d, over budget %d", c.bytes, maxSegCacheBytes)
+	}
+}
+
+// adtsFrames builds n ADTS frames at 44.1 kHz, each with a payload byte equal
+// to its index so tests can tell which frame comes first.
+func adtsFrames(n int) []byte {
+	var out []byte
+	for i := range n {
+		hdr := make([]byte, 7)
+		mp4.WriteADTSHeader(hdr, 1, mp4.DefaultAudioConfig())
+		out = append(out, hdr...)
+		out = append(out, byte(i))
+	}
+	return out
+}
+
+func TestSkipADTSDropsFramesBeforeTarget(t *testing.T) {
+	data := adtsFrames(100) // 100 * 23.22 ms ≈ 2.32 s
+	frame := 1024 * time.Second / 44100
+
+	for _, tc := range []struct {
+		skip      time.Duration
+		wantFirst byte
+	}{
+		{0, 0},
+		{frame - 1, 0},
+		{frame, 1},
+		{time.Second, byte(time.Second / frame)},
+		{10 * time.Second, 0xff}, // past the end: nothing left
+	} {
+		got := skipADTS(data, tc.skip)
+		if tc.wantFirst == 0xff {
+			if len(got) != 0 {
+				t.Errorf("skip %v: %d bytes left, want 0", tc.skip, len(got))
+			}
+			continue
+		}
+		if len(got) < 8 || got[7] != tc.wantFirst {
+			t.Errorf("skip %v: first frame = %v, want %d", tc.skip, got[:min(len(got), 8)], tc.wantFirst)
+		}
+		if (len(data)-len(got))%8 != 0 {
+			t.Errorf("skip %v: cut mid-frame", tc.skip)
+		}
+	}
+
+	if junk := []byte("not adts at all"); !bytes.Equal(skipADTS(junk, time.Second), junk) {
+		t.Error("malformed data should pass through unchanged")
+	}
+}
+
+func TestHandleStreamSkipMsTrimsFirstSegment(t *testing.T) {
+	seg0 := adtsFrames(100)
+	s := &StreamServer{
+		authToken: "tok",
+		streams: map[string]*trackStream{
+			"s1": {
+				trackID:  "123",
+				segments: []segmentRef{{uri: "seg0.mp4", duration: 2.32}},
+				seg0AAC:  seg0,
+			},
+		},
+	}
+	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/stream/s1/tok.aac?start_seg=0&skip_ms=1000", nil)
+	req.RemoteAddr = "127.0.0.1:40000"
+	rr := httptest.NewRecorder()
+	s.handleStream(rr, req)
+	want := skipADTS(seg0, time.Second)
+	if !bytes.Equal(rr.Body.Bytes(), want) {
+		t.Errorf("body = %d bytes, want %d (trimmed to 1s)", rr.Body.Len(), len(want))
+	}
+	if !bytes.Equal(s.streams["s1"].seg0AAC, seg0) {
+		t.Error("trimming must not modify the cached segment")
+	}
+}
+
+func TestSkipMP3LandsOnFrameSync(t *testing.T) {
+	frame := []byte{0xff, 0xfb, 0x90, 0x64} // MPEG-1 layer III 128 kbps 44.1 kHz
+	var data []byte
+	for range 50 {
+		data = append(data, frame...)
+		data = append(data, bytes.Repeat([]byte{0x11}, 20)...)
+	}
+	got := skipMP3(data, 5*time.Second, 10*time.Second)
+	if !bytes.HasPrefix(got, frame) {
+		t.Fatalf("skipMP3 did not land on a frame sync: % x", got[:4])
+	}
+	if cut := len(data) - len(got); cut < len(data)/2 || cut > len(data)/2+24 {
+		t.Errorf("cut %d bytes, want about half of %d", cut, len(data))
+	}
+}
+
+func TestStreamServerCloseCancelsFetchesAndFreesSegmentCache(t *testing.T) {
+	started := make(chan struct{})
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "slow") {
+			close(started)
+			<-r.Context().Done() // hang until the fetch is cancelled
+			return
+		}
+		_, _ = w.Write([]byte("01234567"))
+	}))
+	t.Cleanup(upstream.Close)
+
+	closeCtx, closeCancel := context.WithCancel(context.Background())
+	st := &trackStream{
+		trackID: "i.abc",
+		segments: []segmentRef{
+			{uri: upstream.URL + "/a", length: 8, duration: 4},
+			{uri: upstream.URL + "/a", length: 8, duration: 4},
+			{uri: upstream.URL + "/slow", length: 8, duration: 4},
+		},
+		raw:       true,
+		rawFormat: rawFormat{ext: ".mp3", contentType: "audio/mpeg", seekable: true},
+	}
+	s := &StreamServer{
+		authToken:   "tok",
+		closeCtx:    closeCtx,
+		closeCancel: closeCancel,
+		streams:     map[string]*trackStream{"s1": st},
+	}
+
+	if _, _, err := s.cachedSegment(context.Background(), st, 1); err != nil {
+		t.Fatalf("cachedSegment(1): %v", err)
+	}
+	s.prefetchSegment(st, 2)
+	<-started
+
+	done := make(chan struct{})
+	go func() { _ = s.Close(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Close did not cancel the in-flight segment fetch")
+	}
+
+	st.segCache.mu.Lock()
+	cached, cachedBytes, inflight := len(st.segCache.data), st.segCache.bytes, len(st.segCache.inflight)
+	st.segCache.mu.Unlock()
+	if cached != 0 || cachedBytes != 0 || inflight != 0 || st.segCache.bytes != 0 || len(st.segCache.inflight) != 0 {
+		t.Errorf("after Close: %d cached segments, %d bytes, %d in flight; want all freed",
+			cached, cachedBytes, inflight)
+	}
+	if st.activeReaders != 0 {
+		t.Errorf("activeReaders = %d after Close, want 0", st.activeReaders)
+	}
+	if _, _, err := s.cachedSegment(context.Background(), st, 1); err == nil {
+		t.Error("cachedSegment after Close should fail, not refetch")
 	}
 }

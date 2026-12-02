@@ -20,7 +20,6 @@ import (
 	"github.com/simone-vibes/vibez/internal/audioquality"
 	"github.com/simone-vibes/vibez/internal/config"
 	"github.com/simone-vibes/vibez/internal/lyrics"
-	"github.com/simone-vibes/vibez/internal/openurl"
 	"github.com/simone-vibes/vibez/internal/player"
 	"github.com/simone-vibes/vibez/internal/provider"
 	"github.com/simone-vibes/vibez/internal/provider/local"
@@ -86,30 +85,6 @@ func (p *queuePanel) SetTracks(tracks []provider.Track)     { p.m.SetTracks(trac
 func (p *queuePanel) SelectedTrack() (int, *provider.Track) { return p.m.SelectedTrack() }
 func (p *queuePanel) Select(idx int)                        { p.m.Select(idx) }
 
-// lyricsPanel wraps views.LyricsModel to satisfy ContentView.
-type lyricsPanel struct{ m *views.LyricsModel }
-
-func (p *lyricsPanel) NavKey() string                     { return "y" }
-func (p *lyricsPanel) NavLabel() string                   { return "lyrics" }
-func (p *lyricsPanel) SetSize(w, h int)                   { p.m.SetSize(w, h) }
-func (p *lyricsPanel) Update(msg tea.KeyPressMsg) tea.Cmd { return p.m.Update(msg) }
-func (p *lyricsPanel) View() string                       { return p.m.View() }
-func (p *lyricsPanel) Back() bool                         { return p.m.Back() }
-
-type vibePanel struct {
-	m                       *views.VibeModel
-	width, height, glowStep int
-}
-
-func (p *vibePanel) NavKey() string                     { return "v" }
-func (p *vibePanel) NavLabel() string                   { return "Vibe" }
-func (p *vibePanel) SetSize(w, h int)                   { p.width, p.height = w, h }
-func (p *vibePanel) Update(msg tea.KeyPressMsg) tea.Cmd { return p.m.Update(msg) }
-func (p *vibePanel) View() string {
-	return strings.Join(p.m.Lines(p.width, p.height, p.glowStep), "\n")
-}
-func (p *vibePanel) Back() bool { return false }
-
 // feedPanel wraps views.FeedModel to satisfy ContentView.
 type feedPanel struct{ m *views.FeedModel }
 
@@ -119,36 +94,6 @@ func (p *feedPanel) SetSize(w, h int)                   { p.m.SetSize(w, h) }
 func (p *feedPanel) Update(msg tea.KeyPressMsg) tea.Cmd { return p.m.Update(msg) }
 func (p *feedPanel) View() string                       { return p.m.View() }
 func (p *feedPanel) Back() bool                         { return false }
-
-// eqPanel wraps views.EQModel to satisfy ContentView.
-type eqPanel struct{ m *views.EQModel }
-
-func (p *eqPanel) NavKey() string   { return "e" }
-func (p *eqPanel) NavLabel() string { return "equalizer" }
-func (p *eqPanel) SetSize(w, h int) { p.m.SetSize(w, h) }
-func (p *eqPanel) Update(msg tea.KeyPressMsg) tea.Cmd {
-	if msg.String() == "e" {
-		return nil
-	}
-	return p.m.Update(msg)
-}
-func (p *eqPanel) View() string { return p.m.View() }
-func (p *eqPanel) Back() bool   { return false }
-
-// aboutPanel wraps views.AboutModel to satisfy ContentView.
-type aboutPanel struct{ m *views.AboutModel }
-
-func (p *aboutPanel) NavKey() string   { return "?" }
-func (p *aboutPanel) NavLabel() string { return "about" }
-func (p *aboutPanel) SetSize(w, h int) { p.m.SetSize(w, h) }
-func (p *aboutPanel) Update(msg tea.KeyPressMsg) tea.Cmd {
-	if msg.String() == "?" {
-		return nil
-	}
-	return p.m.Update(msg)
-}
-func (p *aboutPanel) View() string { return p.m.View() }
-func (p *aboutPanel) Back() bool   { return false }
 
 // ── Messages ──────────────────────────────────────────────────────────────
 
@@ -190,9 +135,6 @@ type vibeResultMsg struct {
 	radio          bool     // true when result is from a radio auto-refill
 	radioGen       int      // radio generation that produced this result
 	authGen        uint64
-}
-type vibePlannerDetectedMsg struct {
-	planner vibe.Planner
 }
 type rateSongMsg struct {
 	trackID   string
@@ -376,6 +318,8 @@ type Model struct {
 	// only re-render on a track change or a resize.
 	artMode          bool
 	renderArt        func(image.Image, art.Size) []string // cover renderer, see artRenderer
+	kittyArt         bool                                 // cover shown as a real image, see kittyart.go
+	kitty            kittyArtState
 	artwork          artworkCache
 	artworkGen       int
 	artworkLRU       map[string]image.Image
@@ -399,18 +343,14 @@ type Model struct {
 	activePanel int           // index into panels; -1 = none active
 	library     *libraryPanel
 	queue       *queuePanel
-	lyricsP     *lyricsPanel
-	vibeP       *vibePanel
-	homeLyrics  bool
+	lyricsP     *views.LyricsModel
 	feedP       *feedPanel
-	eqP         *eqPanel
-	aboutP      *aboutPanel
 
 	// Lyrics
 	lyricsClient      *lyrics.Client
 	lastLyricsTrackID string // ID of the track for which lyrics were last fetched
 
-	// Vibe state shared by the Home card and the Vibe tab.
+	// Vibe search and discovery state.
 	vibe *views.VibeModel
 
 	// Search popup (not a panel)
@@ -474,7 +414,7 @@ type Model struct {
 	playlistPickerReturnMode viewMode
 	playlistPickerGen        int
 
-	// Vibe planner (auto-detected on-device runtime or KeywordAgent fallback).
+	// Optional planner for programmatic Vibe requests.
 	vibePlanner vibe.Planner
 
 	// Optional callbacks to trigger or tear down Apple Music login/re-auth.
@@ -513,10 +453,8 @@ type statusCacheKey struct {
 	searchCtx        string
 	cmdBuf           string
 	debugView        bool
-	vibeFocused      bool
 	activePanel      int
 	discoveryEnabled bool
-	vibePicker       bool
 	radioEnabled     bool
 	themeGen         uint64
 }
@@ -533,7 +471,6 @@ func New(cfg *config.Config, prov provider.Provider, plyr player.Player, opts Op
 		onRescan:       opts.OnRescan,
 		preMuteVol:     -1,
 		artMode:        cfg.GetAlbumArt(),
-		homeLyrics:     cfg.GetHomeLyrics(),
 		artwork:        artworkCache{rendered: map[art.Size][]string{}},
 		artworkLRU:     make(map[string]image.Image),
 		artHTTP:        art.NewSafeHTTPClient(5 * time.Second),
@@ -546,22 +483,21 @@ func New(cfg *config.Config, prov provider.Provider, plyr player.Player, opts Op
 		artCellAsp:     cellAspect(),
 		measureCellAsp: cellAspect,
 	}
+	if art.SupportsKittyGraphics() && art.SupportsColor() {
+		m.enableKittyArt()
+	}
 	if plyr != nil {
 		m.stateCh = plyr.Subscribe()
 	}
 	m.library = &libraryPanel{m: views.NewLibrary(prov)}
 	m.queue = &queuePanel{m: views.NewQueue()}
-	m.lyricsP = &lyricsPanel{m: views.NewLyrics()}
+	m.lyricsP = views.NewLyrics()
 	m.lyricsClient = lyrics.NewClient()
 	m.feedP = &feedPanel{m: views.NewFeed()}
-	eqBands := configEQBandsToPlayer(cfg.GetEQBands())
-	m.eqP = &eqPanel{m: views.NewEqualizer(eqBands)}
 	m.vibe = views.NewVibe()
-	m.vibeP = &vibePanel{m: m.vibe}
 	m.search = views.NewSearch(prov)
 	m.ratings = make(map[string]provider.Rating)
-	m.aboutP = &aboutPanel{m: views.NewAbout()}
-	m.panels = []ContentView{m.library, m.queue, m.lyricsP, m.feedP, m.eqP, m.aboutP, m.vibeP}
+	m.panels = []ContentView{m.library, m.queue, m.feedP}
 	for _, line := range opts.InitialLogs {
 		m.appendLog(line)
 	}
@@ -740,6 +676,14 @@ func waitForState(ch <-chan player.State) tea.Cmd {
 // ── Update ────────────────────────────────────────────────────────────────
 
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	model, cmd := m.update(msg)
+	if gfx := m.kittyArtCmd(); gfx != nil {
+		cmd = tea.Batch(cmd, gfx)
+	}
+	return model, cmd
+}
+
+func (m *Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	var cmds []tea.Cmd
 
 	switch msg := msg.(type) {
@@ -758,10 +702,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		panelH := m.panelHeight()
 		m.library.SetSize(contentW, panelH)
 		m.search.SetSize(contentW, panelH)
-		m.lyricsP.SetSize(contentW, panelH)
 		m.feedP.SetSize(contentW, panelH)
-		m.eqP.SetSize(contentW, panelH)
-		m.aboutP.SetSize(contentW, panelH)
 
 	case errTickMsg:
 		if msg.gen != m.errTickGen {
@@ -959,14 +900,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		switch {
 		case s.Track == nil && (m.lastLyricsTrackID != "" || m.playerState.Track != nil):
 			m.lastLyricsTrackID = ""
-			m.lyricsP.m.Reset()
+			m.lyricsP.Reset()
 		case s.Track != nil:
-			if m.homeLyrics || (m.activePanel >= 0 && m.panels[m.activePanel] == m.lyricsP) {
-				cmds = append(cmds, m.loadLyrics(s.Track))
-			} else if m.lastLyricsTrackID != views.PlaybackID(*s.Track) {
-				m.lastLyricsTrackID = ""
-			}
-			m.lyricsP.m.SetPosition(s.Position)
+			cmds = append(cmds, m.loadLyrics(s.Track))
+			m.lyricsP.SetPosition(s.Position)
 		}
 		// Discovery: in auto mode, fire as soon as the last track in the queue
 		// starts playing. Triggering at the start of the last track gives the
@@ -1051,18 +988,18 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		// Discard stale results if the user skipped to a different track.
 		if msg.trackID == m.lastLyricsTrackID {
-			m.lyricsP.m.SetLyrics(msg.result, msg.err)
+			m.lyricsP.SetLyrics(msg.result, msg.err)
 			if msg.err != nil {
 				m.appendLog(fmt.Sprintf("[lyrics] not found: %v", msg.err))
 			} else {
-				m.lyricsP.m.SetPosition(m.playerState.Position)
+				m.lyricsP.SetPosition(m.playerState.Position)
 				m.appendLog("[lyrics] loaded")
 			}
 		}
 
 	case views.LyricsSeekMsg:
 		m.playerState.Position = msg.Position
-		m.lyricsP.m.SetPosition(msg.Position)
+		m.lyricsP.SetPosition(msg.Position)
 		m.appendLog(fmt.Sprintf("[lyrics] seek → %s", views.FormatDuration(msg.Position)))
 		pos := msg.Position
 		cmds = append(cmds, m.playerCmd(func(p player.Player) error { return p.Seek(pos) }))
@@ -1506,18 +1443,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if !m.loggedOut {
 			startup = append(startup, m.library.Init())
 		}
-		startup = append(startup, m.detectVibePlannerCmd())
 		cmds = append(cmds, startup...)
 		cmds = append(cmds, m.restoreAudioSettings()...)
 		if m.memProfiling {
 			cmds = append(cmds, memTick())
-		}
-
-	case vibePlannerDetectedMsg:
-		if msg.planner != nil {
-			m.vibePlanner = msg.planner
-			m.vibe.SetBackend(msg.planner.Name())
-			m.appendLog("[vibe] planner: " + msg.planner.Name())
 		}
 
 	case memTickMsg:
@@ -1684,14 +1613,12 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 }
 
 func (m *Model) handlePaste(content string) tea.Cmd {
-	switch {
-	case m.mode == modeSearch:
+	switch m.mode {
+	case modeSearch:
 		return m.insertSearchText(content, true)
-	case m.mode == modeCommand:
+	case modeCommand:
 		m.insertCommandText(content, true)
 		return nil
-	case m.vibe.IsFocused():
-		return m.vibe.Update(tea.PasteMsg{Content: content})
 	default:
 		return nil
 	}
@@ -1926,17 +1853,13 @@ var allCommands = []cmdEntry{
 	{"save", "save <name>", "Save queue as a playlist in Apple Music"},
 	{"seek", "seek <seconds>", "Jump to a position in the current song"},
 	{"discover", "discover <n>|auto", "Queue n discovered songs now, or auto-discover indefinitely"},
-	{"vibe", "vibe [backend] [model]", "Select or inspect the Vibe AI backend (auto, ollama, lmstudio, llamacpp, omp, claude, gemini, codex, copilot, opencode, llm, keyword)"},
 	{"vol", "vol <0-100|+n|-n>", "Set, raise, or lower volume (e.g. vol 80, vol +10, vol -5)"},
 	{"quality", "quality <high|standard|256|64>", "Set Apple Music AAC bitrate"},
-	{"home-lyrics", "home-lyrics", "Swap the Home card and top tab between Lyrics and Vibe"},
 	{"restore-session", "restore-session", "Toggle reopening the Apple Music queue and position paused"},
 	{"art", "art", "Toggle album-art view (cover + track info instead of the bar)"},
 	{"mute", "mute", "Toggle mute"},
 	{"login", "login", "Connect or re-authenticate your Apple Music account"},
 	{"logout", "logout", "Log out and clear saved Apple Music user token"},
-	{"about", "about", "Show information about vibez"},
-	{"donate", "donate", "Support vibez development by donating"},
 	{"debug-logs", "debug-logs", "Toggle debug log panel"},
 	{"rescan", "rescan", "Rescan local music directory in hybrid playback mode"},
 	{"q", "q", "Quit vibez"},
@@ -2034,21 +1957,6 @@ func (m *Model) executeCommand(cmd string) tea.Cmd {
 			_ = m.player.Close()
 		}
 		return tea.Quit
-	case cmd == "about":
-		for i, p := range m.panels {
-			if p == m.aboutP {
-				m.activePanel = i
-				break
-			}
-		}
-		return nil
-	case cmd == "donate":
-		m.errMsg = "✓ Opening donation link..."
-		m.errExpiry = time.Now().Add(5 * time.Second)
-		return func() tea.Msg {
-			_ = openurl.Open("https://ko-fi.com/pelpsi")
-			return nil
-		}
 	case cmd == "restore-session":
 		if m.onReauth == nil {
 			m.errMsg = "Session restore is available in Apple Music mode"
@@ -2066,25 +1974,6 @@ func (m *Model) executeCommand(cmd string) tea.Cmd {
 			}
 		}
 		m.errExpiry = time.Now().Add(4 * time.Second)
-		return nil
-	case cmd == "home-lyrics":
-		m.homeLyrics = !m.homeLyrics
-		m.cfg.SetHomeLyrics(m.homeLyrics)
-		if err := m.cfg.Save(""); err != nil {
-			m.appendLog(fmt.Sprintf("[home-lyrics] config save error: %v", err))
-			m.errMsg = "Could not save the Home layout"
-			m.errExpiry = time.Now().Add(4 * time.Second)
-		}
-		m.showHome()
-		m.layoutCache.topBarStr = ""
-		m.layoutCache.topBarStaticK.valid = false
-		for i := range m.layoutCache.navFull {
-			m.layoutCache.navFull[i][styles.NavTabLyricsIdx] = ""
-			m.layoutCache.navCompact[i][styles.NavTabLyricsIdx] = ""
-		}
-		if m.homeLyrics {
-			return m.loadLyrics(m.playerState.Track)
-		}
 		return nil
 	case cmd == "debug-logs":
 		m.debugView = !m.debugView
@@ -2186,7 +2075,7 @@ func (m *Model) executeCommand(cmd string) tea.Cmd {
 			m.search.Reset()
 		}
 		if m.lyricsP != nil {
-			m.lyricsP.m.Reset()
+			m.lyricsP.Reset()
 		}
 		if m.vibe != nil {
 			m.vibe.Reset()
@@ -2307,55 +2196,6 @@ func (m *Model) executeCommand(cmd string) tea.Cmd {
 		pos := time.Duration(n) * time.Second
 		m.appendLog(fmt.Sprintf("[player] seek → %s", views.FormatDuration(pos)))
 		return m.playerCmd(func(p player.Player) error { return p.Seek(pos) })
-
-	case cmd == "vibe" || strings.HasPrefix(cmd, "vibe "):
-		arg := strings.TrimSpace(strings.TrimPrefix(cmd, "vibe"))
-		if arg == "" {
-			active := "keyword"
-			if m.vibePlanner != nil {
-				active = m.vibePlanner.Name()
-			}
-			m.errMsg = fmt.Sprintf("vibe backend: %s (use :vibe <auto|omp|ollama|lmstudio|llamacpp|gemini|copilot|opencode|claude|codex|llm|keyword> [model])", active)
-			m.errExpiry = time.Now().Add(5 * time.Second)
-			return nil
-		}
-		fields := strings.Fields(arg)
-		backend := strings.ToLower(fields[0])
-		var modelArg string
-		if len(fields) > 1 {
-			validatedModel, err := vibe.ValidateCLIModelName(strings.Join(fields[1:], " "))
-			if err != nil {
-				m.errMsg = fmt.Sprintf(":vibe %v", err)
-				m.errExpiry = time.Now().Add(4 * time.Second)
-				return nil
-			}
-			modelArg = validatedModel
-		}
-		switch backend {
-		case "auto", "ollama", "lmstudio", "llamacpp", "llama.cpp", "llama-server", "openai", "keyword":
-		default:
-			if vibe.NormalizeCLIAgent(backend) == "" {
-				m.errMsg = fmt.Sprintf(":vibe unknown backend %q (valid: auto, omp, ollama, lmstudio, llamacpp, gemini, copilot, opencode, claude, codex, llm, keyword)", backend)
-				m.errExpiry = time.Now().Add(4 * time.Second)
-				return nil
-			}
-			backend = vibe.NormalizeCLIAgent(backend)
-			if m.cfg.IsVibeLocalOnly() {
-				m.errMsg = fmt.Sprintf(":vibe %s blocked by vibe_privacy=local-only", backend)
-				m.errExpiry = time.Now().Add(4 * time.Second)
-				return nil
-			}
-		}
-		if m.cfg != nil {
-			m.cfg.SetVibeConfig(backend, modelArg)
-			if err := m.cfg.Save(""); err != nil {
-				m.appendLog(fmt.Sprintf("[vibe] config save error: %v", err))
-			}
-		}
-		m.appendLog(fmt.Sprintf("[vibe] backend set to %q (model=%q)", backend, modelArg))
-		m.errMsg = fmt.Sprintf("✓ Vibe backend → %s", strings.TrimSpace(backend+" "+modelArg))
-		m.errExpiry = time.Now().Add(4 * time.Second)
-		return m.detectVibePlannerCmd()
 
 	case cmd == "rescan":
 		if m.onRescan == nil {
@@ -2536,7 +2376,7 @@ func (m *Model) loadLyrics(track *provider.Track) tea.Cmd {
 		return nil
 	}
 	m.lastLyricsTrackID = id
-	m.lyricsP.m.SetLoading()
+	m.lyricsP.SetLoading()
 	return m.fetchLyricsCmd(track)
 }
 
@@ -2858,11 +2698,6 @@ func (m *Model) runRadioSearch() tea.Cmd {
 	}
 }
 
-func (m *Model) openVibeTab() {
-	m.debugView = false
-	m.activePanel = slices.Index(m.panels, ContentView(m.vibeP))
-}
-
 func (m *Model) forwardToActivePanel(msg tea.KeyPressMsg) tea.Cmd {
 	if m.activePanel < 0 {
 		return nil
@@ -2915,11 +2750,6 @@ func (m *Model) handleNormalKey(msg tea.KeyPressMsg, k string) tea.Cmd {
 		}
 	}
 
-	// When vibe panel has text-input focus or picker is open, route all keys to it.
-	if m.vibe.IsFocused() || m.vibe.PickerActive() {
-		return m.vibe.Update(msg)
-	}
-
 	if k == "L" {
 		m.library.m.ResetTopLevel()
 		for i, p := range m.panels {
@@ -2933,9 +2763,6 @@ func (m *Model) handleNormalKey(msg tea.KeyPressMsg, k string) tea.Cmd {
 
 	// Panel nav keys toggle their panel (always checked first).
 	for i, p := range m.panels {
-		if p == m.vibeP || (m.homeLyrics && p == m.lyricsP) {
-			continue
-		}
 		if k == p.NavKey() {
 			if m.activePanel == i {
 				m.activePanel = -1 // toggle off
@@ -3028,17 +2855,6 @@ func (m *Model) handleNormalKey(msg tea.KeyPressMsg, k string) tea.Cmd {
 		return nil
 	}
 
-	if m.activePanel >= 0 && m.panels[m.activePanel] == m.eqP {
-		switch k {
-		case "esc":
-			m.activePanel = -1
-			m.lastKey = ""
-			return nil
-		case "left", "h", "right", "l", "up", "k", "down", "j", "0", "r":
-			return m.eqP.Update(msg)
-		}
-	}
-
 	// Player control keys always work, even when other panels are active.
 	switch k {
 	case "space":
@@ -3103,26 +2919,9 @@ func (m *Model) handleNormalKey(msg tea.KeyPressMsg, k string) tea.Cmd {
 			m.discovery.triggeredForID = ""
 			m.syncDiscoveryView()
 			m.appendLog("[discovery] stopped")
-		} else if m.playerState.Track != nil && !m.vibe.PickerActive() {
-			// Open the metric picker; pre-select the closest option to the
-			// current similarity (defaults to 0.7 on first use).
-			sim := m.discovery.similarity
-			if sim == 0 {
-				sim = 0.7
-			}
-			if m.homeLyrics {
-				m.openVibeTab()
-			}
-			m.vibe.ShowPicker(sim)
+		} else {
+			return m.startDiscovery(true, 1)
 		}
-		return nil
-
-	case "v":
-		m.lastKey = ""
-		if m.homeLyrics {
-			m.openVibeTab()
-		}
-		m.vibe.Focus()
 		return nil
 
 	case "R":
@@ -3266,21 +3065,6 @@ func (m *Model) vibeDetectOptions() (vibe.DetectOptions, time.Duration) {
 	return opts, planTimeout
 }
 
-// detectVibePlannerCmd asynchronously probes configured on-device runtimes
-// (Ollama / LM Studio / custom endpoint) and falls back to KeywordAgent.
-func (m *Model) detectVibePlannerCmd() tea.Cmd {
-	opts, _ := m.vibeDetectOptions()
-	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 600*time.Millisecond)
-		defer cancel()
-		return vibePlannerDetectedMsg{planner: vibe.DetectPlanner(ctx, opts)}
-	}
-}
-
-// runVibeSearch plans and resolves the user's vibe description using the active
-// Planner (on-device Ollama / LM Studio / explicit CLI agent, transparently
-// falling back to KeywordAgent) and grounds the resulting VibePlan against the
-// provider in parallel.
 func (m *Model) runVibeSearch(query string) tea.Cmd {
 	prov := m.provider
 	planner := m.vibePlanner
@@ -4425,8 +4209,6 @@ func (m *Model) statusLinesPadded(w int) []string {
 }
 
 func (m *Model) statusLinesCached(w int) (raw, padded []string) {
-	vibeFocused := m.vibe != nil && m.vibe.IsFocused()
-	vibePicker := m.vibe != nil && m.vibe.PickerActive()
 	var searchCtx, searchKind, searchEsc string
 	var searchMulti, searchArtist bool
 	if m.mode == modeSearch {
@@ -4440,10 +4222,8 @@ func (m *Model) statusLinesCached(w int) (raw, padded []string) {
 		searchCtx:        searchCtx,
 		cmdBuf:           m.cmdBuf,
 		debugView:        m.debugView,
-		vibeFocused:      vibeFocused,
 		activePanel:      m.activePanel,
 		discoveryEnabled: m.discovery.enabled,
-		vibePicker:       vibePicker,
 		radioEnabled:     m.radio.enabled,
 		themeGen:         styles.ThemeGen(),
 	}
@@ -4493,11 +4273,6 @@ func (m *Model) statusLinesCached(w int) (raw, padded []string) {
 				accent.Render("j/k") + muted.Render(" scroll"),
 				accent.Render("esc") + muted.Render(" close"),
 			}
-		case vibeFocused:
-			parts = []string{
-				accent.Render("Enter") + muted.Render(" search"),
-				accent.Render("esc") + muted.Render(" cancel"),
-			}
 		case m.activePanel >= 0 && m.panels[m.activePanel] == m.queue:
 			parts = []string{
 				accent.Render("Enter") + muted.Render(" play"),
@@ -4515,13 +4290,6 @@ func (m *Model) statusLinesCached(w int) (raw, padded []string) {
 				accent.Render("Shift+Tab") + muted.Render(" next"),
 				accent.Render("esc") + muted.Render(" back/close"),
 			}
-		case m.activePanel >= 0 && m.panels[m.activePanel] == m.lyricsP:
-			parts = []string{
-				accent.Render("Enter") + muted.Render(" seek"),
-				accent.Render("j/k") + muted.Render(" scroll"),
-				accent.Render("g/G") + muted.Render(" top/bottom"),
-				accent.Render("esc") + muted.Render(" close"),
-			}
 		case m.activePanel >= 0 && m.panels[m.activePanel] == m.feedP:
 			parts = []string{
 				accent.Render("Enter") + muted.Render(" play"),
@@ -4531,25 +4299,11 @@ func (m *Model) statusLinesCached(w int) (raw, padded []string) {
 				accent.Render("r") + muted.Render(" refresh"),
 				accent.Render("esc") + muted.Render(" close"),
 			}
-		case m.activePanel >= 0 && m.panels[m.activePanel] == m.eqP:
-			parts = []string{
-				accent.Render("←/→") + muted.Render(" band"),
-				accent.Render("↑/↓") + muted.Render(" gain"),
-				accent.Render("0") + muted.Render(" reset band"),
-				accent.Render("r") + muted.Render(" reset all"),
-				accent.Render("e") + muted.Render(" close"),
-			}
-		case m.activePanel >= 0 && m.panels[m.activePanel] == m.aboutP:
-			parts = []string{
-				accent.Render("Enter/d") + muted.Render(" donate"),
-				accent.Render("esc/?") + muted.Render(" close"),
-			}
 		default:
-			discoverHint := accent.Render("d") + muted.Render(" metric")
+			discoverHint := accent.Render("d") + muted.Render(" discovery")
 			if m.discovery.enabled {
 				discoverHint = accent.Render("d") + styles.Playing.Render(" ● discovery")
-			} else if vibePicker {
-				discoverHint = accent.Render("d") + styles.Playing.Render(" picking…")
+
 			}
 			radioHint := accent.Render("R") + muted.Render(" radio")
 			if m.radio.enabled {
@@ -4557,7 +4311,6 @@ func (m *Model) statusLinesCached(w int) (raw, padded []string) {
 			}
 			parts = []string{
 				accent.Render(":") + muted.Render(" command"),
-				accent.Render("v") + muted.Render(" vibe"),
 				accent.Render("spc") + muted.Render(" play"),
 				accent.Render("n/p") + muted.Render(" skip"),
 				accent.Render("←/→") + muted.Render(" ±10s"),
